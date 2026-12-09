@@ -1,24 +1,5 @@
-#include "log.h"
 #include "mem.h"
 #include "test.h"
-
-int log_write(int level, const char *component, const char *file, const char *func, int line, const char *fmt, ...)
-{
-	(void)level;
-	(void)component;
-	(void)file;
-	(void)func;
-	(void)line;
-	(void)fmt;
-	return 0;
-}
-
-int log_set_quiet(int id, int quiet)
-{
-	(void)id;
-	(void)quiet;
-	return -1;
-}
 
 STEST(bnf);
 STEST(cfg);
