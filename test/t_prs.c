@@ -4,6 +4,7 @@
 #include "log.h"
 #include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(prs_init_free)
 {
@@ -675,6 +676,63 @@ TEST(prs_parse_empty_syntax)
 	END;
 }
 
+TESTP(prs_parse_allocation_failure, uint nodes_cap)
+{
+	START;
+	test_alloc_t pool;
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(4096)];
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+	lex_t lex     = {0};
+	stx_t stx     = {0};
+	lex_init(&lex, 0, 2, alloc);
+	lex_tokenize(&lex, STRV("ab"), STRV("input"), 0);
+	stx_init(&stx, 16, alloc);
+
+	stx_node_t entry, pair, a, b, left, right, alt;
+	stx_rule(&stx, STRV("entry"), &entry);
+	stx_rule(&stx, STRV("pair"), &pair);
+	stx_term_tok(&stx, TOK_LOWER, &a);
+	stx_term_lit(&stx, STRV("b"), &b);
+	stx_add_term(&stx, pair, a);
+	stx_add_term(&stx, pair, b);
+	stx_term_rule(&stx, pair, &left);
+	stx_term_lit(&stx, STRV("ab"), &right);
+	stx_term_or(&stx, left, right, &alt);
+	stx_add_term(&stx, entry, alt);
+
+	prs_t prs = {0};
+	prs_init(&prs, nodes_cap, alloc);
+	size_t start = pool.calls;
+	EXPECT_EQ(prs_parse(&prs, &lex, &stx, entry, NULL, DST_NONE()), 0);
+	size_t calls = pool.calls - start;
+	EXPECT(calls > 0);
+	prs_free(&prs);
+	for (size_t i = 1; i <= calls; i++) {
+		prs = (prs_t){0};
+		prs_init(&prs, nodes_cap, alloc);
+		prs_node_t root	     = (prs_node_t)-1;
+		char diagnostic[128] = {0};
+		pool.fail_at	     = pool.calls + i;
+		EXPECT_EQ(prs_parse(&prs, &lex, &stx, entry, &root, DST_BUF(diagnostic)), 1);
+		EXPECT_EQ(root, (prs_node_t)-1);
+		EXPECT_EQ(diagnostic[0], 0);
+		pool.fail_at = 0;
+		EXPECT_EQ(prs_parse(&prs, &lex, &stx, entry, &root, DST_BUF(diagnostic)), 0);
+		prs_node_t child;
+		EXPECT_EQ(prs_get_rule(&prs, root, pair, &child), 0);
+		tok_t span = {0};
+		EXPECT_EQ(prs_get_str(&prs, root, &span), 0);
+		EXPECT_EQ(span.start, 0u);
+		EXPECT_EQ(span.len, lex.src.len);
+		prs_free(&prs);
+	}
+
+	stx_free(&stx);
+	lex_free(&lex);
+	EXPECT(test_alloc_clean(&pool));
+	END;
+}
+
 TEST(prs_parse_cache_alloc_failure)
 {
 	START;
@@ -851,6 +909,8 @@ TEST(prs_parse)
 	RUN(prs_parse_or_r);
 	RUN(prs_parse_or_unexpected);
 	RUN(prs_parse_empty_syntax);
+	RUNP(prs_parse_allocation_failure, 0);
+	RUNP(prs_parse_allocation_failure, 3);
 	RUN(prs_parse_cache_alloc_failure);
 	RUN(prs_parse_cache);
 	RUN(prs_parse_bnf);

@@ -2,8 +2,9 @@
 
 #include "ebnf.h"
 #include "log.h"
-#include "t_parse_alloc.h"
+#include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(eprs_init_free)
 {
@@ -736,9 +737,9 @@ TESTP(eprs_parse_opt, strv_t source, int expected)
 {
 	START;
 
-	parse_slot_t slots[1024 / sizeof(parse_slot_t)];
-	parse_storage_t storage = PARSE_STORAGE(slots);
-	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
 
 	lex_t lex   = {0};
 	estx_t estx = {0};
@@ -774,6 +775,7 @@ TESTP(eprs_parse_opt, strv_t source, int expected)
 	eprs_free(&eprs);
 	estx_free(&estx);
 	lex_free(&lex);
+	EXPECT(test_alloc_clean(&pool));
 	END;
 }
 

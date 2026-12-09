@@ -195,6 +195,7 @@ typedef struct prs_parse_err_s {
 	uint tok;
 	stx_node_t exp;
 	byte failed : 1;
+	byte node_failed : 1;
 } prs_parse_err_t;
 
 static int prs_parse_rule(prs_t *prs, stx_node_t rule_id, uint *off, prs_node_t node, prs_parse_err_t *err);
@@ -311,9 +312,15 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 		uint nodes_cnt = prs->nodes.cnt;
 		uint cur       = *off;
 		prs_node_t child;
-		if (prs_node_rule(prs, term->val.rule, &child) || prs_parse_rule(prs, term->val.rule, off, child, err)) {
+		if (prs_node_rule(prs, term->val.rule, &child)) {
+			err->node_failed = 1;
+			return 1;
+		}
+
+		if (prs_parse_rule(prs, term->val.rule, off, child, err)) {
 			prs->diag.backtracks++;
-			prs_reset(prs, nodes_cnt);
+			/* The child is only linked to its parent after a successful parse. */
+			arr_reset(&prs->nodes, nodes_cnt);
 			*off = cur;
 			return 1;
 		}
@@ -333,7 +340,11 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 
 		if (tok.type & (1 << tok_type)) {
 			prs_node_t token;
-			prs_node_tok(prs, (tok_t){.type = tok_type, .start = tok.start, .len = tok.len}, &token);
+			if (prs_node_tok(prs, (tok_t){.type = tok_type, .start = tok.start, .len = tok.len}, &token)) {
+				err->node_failed = 1;
+				return 1;
+			}
+
 			prs_add_node(prs, node, token);
 			log_trace("cparse.prs", "%.*s: success +%d", (int)len, buf, tok.len);
 			*off += tok.len;
@@ -391,7 +402,11 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 		}
 
 		prs_node_t lit;
-		prs_node_lit(prs, *off, (uint)literal.len, &lit);
+		if (prs_node_lit(prs, *off, (uint)literal.len, &lit)) {
+			err->node_failed = 1;
+			return 1;
+		}
+
 		prs_add_node(prs, node, lit);
 		log_trace("cparse.prs", "\'%*s\': success +%d", literal.len, literal.data, literal.len);
 		*off += (uint)literal.len;
@@ -406,9 +421,15 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 			return 0;
 		}
 
+		if (err->node_failed) {
+			return 1;
+		}
+
 		log_trace("cparse.prs", "left: failed");
 		prs->diag.backtracks++;
-		prs_reset(prs, nodes_cnt);
+		if (prs->nodes.cnt != nodes_cnt) {
+			prs_reset(prs, nodes_cnt);
+		}
 
 		if (!prs_parse_terms(prs, rule, term->val.orv.r, off, node, err)) {
 			log_trace("cparse.prs", "right: success");
@@ -417,7 +438,9 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 
 		log_trace("cparse.prs", "right: failed");
 		prs->diag.backtracks++;
-		prs_reset(prs, nodes_cnt);
+		if (prs->nodes.cnt != nodes_cnt) {
+			prs_reset(prs, nodes_cnt);
+		}
 		*off = cur;
 		return 1;
 	}
@@ -486,11 +509,18 @@ int prs_parse(prs_t *prs, const lex_t *lex, const stx_t *stx, stx_node_t rule, p
 	prs_parse_err_t err = {0};
 
 	prs_node_t tmp;
-	prs_node_rule(prs, rule, &tmp);
+	if (prs_node_rule(prs, rule, &tmp)) {
+		return 1;
+	}
+
 	uint parsed = 0;
 	prs_diag_report(prs, "starting root rule", rule, rule, parsed);
 	if (prs_parse_rule(prs, rule, &parsed, tmp, &err) || parsed != prs->lex->src.len) {
 		prs_diag_report(prs, "failed root rule", rule, rule, parsed);
+		if (err.node_failed) {
+			return 1;
+		}
+
 		if (!err.failed) {
 			log_error("cparse.prs", "wrong syntax");
 			return 1;

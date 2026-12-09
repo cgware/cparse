@@ -1,7 +1,8 @@
 #include "ebnf.h"
 
-#include "t_parse_alloc.h"
+#include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(ebnf_init_free)
 {
@@ -241,14 +242,14 @@ TEST(estx_from_ebnf)
 	END;
 }
 
-static parse_slot_t slots[1024 * 1024 / sizeof(parse_slot_t)];
+static test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024 * 1024)];
 
 TEST(estx_from_ebnf_owns_text)
 {
 	START;
 
-	parse_storage_t storage = PARSE_STORAGE(slots);
-	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	test_alloc_t pool;
+	alloc_t alloc		= test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
 	char source[]		= "start = prefix DIGIT \"tail\"\nprefix = 'head'\n";
 	ebnf_t ebnf		= {0};
 	lex_t lex		= {0};
@@ -275,6 +276,7 @@ TEST(estx_from_ebnf_owns_text)
 	EXPECT_STR(buf, "start = prefix DIGIT 'tail'\nprefix = 'head'\n");
 
 	estx_free(&estx);
+	EXPECT(test_alloc_clean(&pool));
 	END;
 }
 
@@ -282,8 +284,8 @@ TEST(estx_from_ebnf_growth_failure)
 {
 	START;
 
-	parse_storage_t storage = PARSE_STORAGE(slots);
-	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	test_alloc_t pool;
+	alloc_t alloc		= test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
 	strv_t source		= STRV("start = 'a'\nnext = ('b' | item) DIGIT\nitem = 'x'\n");
 
 	ebnf_t ebnf = {0};
@@ -311,7 +313,7 @@ TEST(estx_from_ebnf_growth_failure)
 	EXPECT_EQ(estx.strs.used, used);
 	EXPECT_NULL(list_get_next(&estx.nodes, start, NULL));
 
-	estx.strs.alloc.realloc = parse_realloc;
+	estx.strs.alloc.realloc = alloc.realloc;
 	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, &root), 0);
 	EXPECT_EQ(root, start);
 	char buf[128] = {0};
@@ -337,6 +339,7 @@ TEST(estx_from_ebnf_growth_failure)
 	prs_free(&prs);
 	lex_free(&lex);
 	ebnf_free(&ebnf);
+	EXPECT(test_alloc_clean(&pool));
 	END;
 }
 
@@ -344,8 +347,8 @@ TESTP(estx_from_ebnf_incomplete_rule, strv_t missing)
 {
 	START;
 
-	parse_storage_t storage = PARSE_STORAGE(slots);
-	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	test_alloc_t pool;
+	alloc_t alloc		= test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
 	ebnf_t ebnf		= {0};
 	lex_t lex		= {0};
 	prs_t prs		= {0};
@@ -390,6 +393,7 @@ TESTP(estx_from_ebnf_incomplete_rule, strv_t missing)
 	prs_free(&prs);
 	lex_free(&lex);
 	ebnf_free(&ebnf);
+	EXPECT(test_alloc_clean(&pool));
 	END;
 }
 

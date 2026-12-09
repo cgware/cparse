@@ -63,22 +63,19 @@ const stx_t *ebnf_get_stx(ebnf_t *ebnf, alloc_t alloc, dst_t dst)
 		return NULL;
 	}
 
-	lex_tokenize(&lex, sbnf, STRV(__FILE__), line);
-
 	bnf_t bnf = {0};
-	bnf_init(&bnf, alloc);
-	bnf_get_stx(&bnf);
-
 	prs_t prs = {0};
-	prs_init(&prs, 4096, alloc);
-
 	prs_node_t prs_root;
-	prs_parse(&prs, &lex, &bnf.stx, bnf.file, &prs_root, dst);
+	int failed = lex_tokenize(&lex, sbnf, STRV(__FILE__), line) || bnf_init(&bnf, alloc) == NULL || bnf_get_stx(&bnf) == NULL ||
+		     prs_init(&prs, 4096, alloc) == NULL || prs_parse(&prs, &lex, &bnf.stx, bnf.file, &prs_root, dst) ||
+		     stx_from_bnf(&bnf, &prs, prs_root, &ebnf->stx, NULL);
 
+	prs_free(&prs);
 	bnf_free(&bnf);
-
-	stx_node_t root;
-	stx_from_bnf(&bnf, &prs, prs_root, &ebnf->stx, &root);
+	lex_free(&lex);
+	if (failed) {
+		return NULL;
+	}
 
 	stx_find_rule(&ebnf->stx, STRV("file"), &ebnf->file);
 	stx_find_rule(&ebnf->stx, STRV("ebnf"), &ebnf->ebnf);
@@ -97,9 +94,6 @@ const stx_t *ebnf_get_stx(ebnf_t *ebnf, alloc_t alloc, dst_t dst)
 	stx_find_rule(&ebnf->stx, STRV("opt"), &ebnf->opt);
 	stx_find_rule(&ebnf->stx, STRV("rep"), &ebnf->rep);
 	stx_find_rule(&ebnf->stx, STRV("opt-rep"), &ebnf->opt_rep);
-
-	prs_free(&prs);
-	lex_free(&lex);
 
 	return &ebnf->stx;
 }

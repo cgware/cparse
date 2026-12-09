@@ -1,8 +1,9 @@
 #include "file/cfg_prs.h"
 
 #include "log.h"
-#include "t_parse_alloc.h"
+#include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(cfg_prs_init_free)
 {
@@ -20,49 +21,38 @@ TEST(cfg_prs_init_free)
 	END;
 }
 
-typedef struct {
-	parse_storage_t storage;
-	void **allocated;
-} cfg_grammar_storage_t;
-
-static void *cfg_grammar_alloc(alloc_t *alloc, size_t size)
-{
-	cfg_grammar_storage_t *fixture = alloc->priv;
-	if (*fixture->allocated != NULL) {
-		return NULL;
-	}
-
-	return parse_alloc(alloc, size);
-}
-
-TESTP(cfg_prs_init_grammar_allocation_failure, int fail_after_lexer)
+TEST(cfg_prs_init_grammar_allocation_failure)
 {
 	START;
-
-	static parse_slot_t slots[1024 * 1024 / sizeof(parse_slot_t)];
+	static test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024 * 1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
 	cfg_prs_t prs = {0};
-	/* Fail the next allocation after the lexer tokens or the output grammar nodes are allocated. */
-	cfg_grammar_storage_t fixture = {
-		.storage   = PARSE_STORAGE(slots),
-		.allocated = fail_after_lexer ? &prs.lex.toks.data : &prs.estx.nodes.data,
-	};
-	alloc_t alloc = {.alloc = cfg_grammar_alloc, .realloc = parse_realloc, .priv = &fixture};
-
-	EXPECT_NULL(cfg_prs_init(&prs, alloc));
-	EXPECT_NULL(prs.lex.toks.data);
-	EXPECT_NULL(prs.lex.words.buf.data);
-	EXPECT_NULL(prs.lex.words.off.data);
-	EXPECT_NULL(prs.estx.nodes.data);
-	EXPECT_NULL(prs.estx.strs.data);
-	EXPECT_NULL(prs.eprs.nodes.data);
-
-	fixture.storage.used = 0;
-	alloc.alloc	     = parse_alloc;
 	EXPECT_PTR(cfg_prs_init(&prs, alloc), &prs);
-	estx_node_t entry = (estx_node_t)-1;
-	EXPECT_EQ(estx_find_rule(&prs.estx, STRV("file"), &entry), 0);
-	EXPECT_EQ(prs.file, entry);
+	size_t calls = pool.calls;
+	EXPECT(calls > 0);
 	cfg_prs_free(&prs);
+	EXPECT(test_alloc_clean(&pool));
+
+	for (size_t i = 1; i <= calls; i++) {
+		pool.fail_at = pool.calls + i;
+		EXPECT_NULL(cfg_prs_init(&prs, alloc));
+		EXPECT_NULL(prs.lex.toks.data);
+		EXPECT_NULL(prs.lex.words.buf.data);
+		EXPECT_NULL(prs.lex.words.off.data);
+		EXPECT_NULL(prs.estx.nodes.data);
+		EXPECT_NULL(prs.estx.strs.data);
+		EXPECT_NULL(prs.eprs.nodes.data);
+		EXPECT(test_alloc_clean(&pool));
+
+		pool.fail_at = 0;
+		EXPECT_PTR(cfg_prs_init(&prs, alloc), &prs);
+		estx_node_t entry = (estx_node_t)-1;
+		EXPECT_EQ(estx_find_rule(&prs.estx, STRV("file"), &entry), 0);
+		EXPECT_EQ(prs.file, entry);
+		cfg_prs_free(&prs);
+		EXPECT(test_alloc_clean(&pool));
+	}
 	END;
 }
 
@@ -352,8 +342,7 @@ STEST(cfg_prs)
 	SSTART;
 
 	RUN(cfg_prs_init_free);
-	RUNP(cfg_prs_init_grammar_allocation_failure, 1);
-	RUNP(cfg_prs_init_grammar_allocation_failure, 0);
+	RUN(cfg_prs_init_grammar_allocation_failure);
 	cfg_prs_t prs = {0};
 	cfg_prs_init(&prs, ALLOC_STD);
 	RUNP(cfg_prs_null, &prs);
