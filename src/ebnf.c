@@ -1,8 +1,6 @@
 #include "ebnf.h"
 
-#include "bnf.h"
 #include "log.h"
-#include "tok.h"
 
 ebnf_t *ebnf_init(ebnf_t *ebnf, alloc_t alloc)
 {
@@ -106,19 +104,28 @@ const stx_t *ebnf_get_stx(ebnf_t *ebnf, alloc_t alloc, dst_t dst)
 	return &ebnf->stx;
 }
 
-static int alt_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, int is_alt, estx_node_t *term);
+static int alt_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *term);
+
+static strv_t node_text(const prs_t *prs, prs_node_t node)
+{
+	tok_t span = {0};
+	prs_get_str(prs, node, &span);
+	return lex_get_tok_val(prs->lex, span);
+}
+
+static int rule_from_name(const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *rule)
+{
+	strv_t name = node_text(prs, node);
+	return estx_find_rule(estx, name, rule) && estx_rule(estx, name, rule);
+}
 
 static int term_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_occ_t occ, estx_node_t *term)
 {
 	prs_node_t prs_rname;
 	if (prs_get_rule(prs, node, ebnf->rname, &prs_rname) == 0) {
-		tok_t str = {0};
-		prs_get_str(prs, prs_rname, &str);
-		strv_t name = lex_get_tok_val(prs->lex, str);
-
 		estx_node_t new_rule;
-		if (estx_find_rule(estx, name, &new_rule)) {
-			estx_rule(estx, name, &new_rule);
+		if (rule_from_name(prs, prs_rname, estx, &new_rule)) {
+			return 1;
 		}
 
 		return estx_term_rule(estx, new_rule, occ, term);
@@ -126,34 +133,26 @@ static int term_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node,
 
 	prs_node_t prs_literal;
 	if (prs_get_rule(prs, node, ebnf->literal, &prs_literal) == 0) {
-		prs_node_t prs_text_double, prs_text_single;
-		tok_t str = {0};
-
-		if (prs_get_rule(prs, prs_literal, ebnf->tdouble, &prs_text_double) == 0) {
-			prs_get_str(prs, prs_text_double, &str);
-		} else if (prs_get_rule(prs, prs_literal, ebnf->tsingle, &prs_text_single) == 0) {
-			prs_get_str(prs, prs_text_single, &str);
-		} else {
+		prs_node_t text;
+		if (prs_get_rule(prs, prs_literal, ebnf->tdouble, &text) && prs_get_rule(prs, prs_literal, ebnf->tsingle, &text)) {
 			return 1;
 		}
 
-		return estx_term_lit(estx, lex_get_tok_val(prs->lex, str), occ, term);
+		return estx_term_lit(estx, node_text(prs, text), occ, term);
 	}
 
 	prs_node_t prs_tok;
 	if (prs_get_rule(prs, node, ebnf->tok, &prs_tok) == 0) {
-		tok_t str = {0};
-		prs_get_str(prs, prs_tok, &str);
-		return estx_term_tok(estx, tok_type_enum(lex_get_tok_val(prs->lex, str)), occ, term);
+		return estx_term_tok(estx, tok_type_enum(node_text(prs, prs_tok)), occ, term);
 	}
 
 	prs_node_t prs_group;
 	if (prs_get_rule(prs, node, ebnf->group, &prs_group) == 0) {
 		prs_node_t prs_alt;
-		prs_get_rule(prs, prs_group, ebnf->alt, &prs_alt);
-
 		estx_node_t alt;
-		alt_from_ebnf(ebnf, prs, prs_alt, estx, 0, &alt);
+		if (prs_get_rule(prs, prs_group, ebnf->alt, &prs_alt) || alt_from_ebnf(ebnf, prs, prs_alt, estx, &alt)) {
+			return 1;
+		}
 
 		return estx_term_group(estx, alt, occ, term);
 	}
@@ -164,7 +163,10 @@ static int term_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node,
 static int factor_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *term)
 {
 	prs_node_t prs_term;
-	prs_get_rule(prs, node, ebnf->term, &prs_term);
+	if (prs_get_rule(prs, node, ebnf->term, &prs_term)) {
+		return 1;
+	}
+
 	estx_node_occ_t occ = ESTX_TERM_OCC_ONE;
 
 	if (prs_get_rule(prs, node, ebnf->opt, NULL) == 0) {
@@ -182,108 +184,87 @@ static int factor_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t nod
 	return term_from_ebnf(ebnf, prs, prs_term, estx, occ, term);
 }
 
-static int concat_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, int is_con, estx_node_t *term)
+typedef int (*ebnf_item_fn)(const ebnf_t *, const prs_t *, prs_node_t, estx_t *, estx_node_t *);
+typedef int (*estx_sequence_fn)(estx_t *, estx_node_t, estx_node_t *);
+
+static int sequence_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, stx_node_t sequence_rule,
+			      stx_node_t item_rule, ebnf_item_fn convert_item, estx_sequence_fn wrap, estx_node_t *term)
 {
-	prs_node_t prs_factor;
-	prs_get_rule(prs, node, ebnf->factor, &prs_factor);
-
-	prs_node_t prs_concat;
-	if (prs_get_rule(prs, node, ebnf->concat, &prs_concat)) {
-		if (is_con) {
-			estx_node_t factor;
-			factor_from_ebnf(ebnf, prs, prs_factor, estx, &factor);
-			return estx_add_term(estx, *term, factor);
-		} else {
-			return factor_from_ebnf(ebnf, prs, prs_factor, estx, term);
-		}
+	prs_node_t item;
+	estx_node_t first;
+	if (prs_get_rule(prs, node, item_rule, &item) || convert_item(ebnf, prs, item, estx, &first)) {
+		return 1;
 	}
 
-	estx_node_t factor;
-	factor_from_ebnf(ebnf, prs, prs_factor, estx, &factor);
-
-	if (is_con) {
-		estx_add_term(estx, *term, factor);
-		concat_from_ebnf(ebnf, prs, prs_concat, estx, 1, term);
-	} else {
-		concat_from_ebnf(ebnf, prs, prs_concat, estx, 1, &factor);
-		estx_term_con(estx, factor, term);
-	}
-
-	return 0;
-}
-
-static int alt_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, int is_alt, estx_node_t *term)
-{
-	prs_node_t prs_concat;
-	prs_get_rule(prs, node, ebnf->concat, &prs_concat);
-
-	prs_node_t prs_alt;
-	if (prs_get_rule(prs, node, ebnf->alt, &prs_alt)) {
-		if (is_alt) {
-			estx_node_t concat;
-			concat_from_ebnf(ebnf, prs, prs_concat, estx, 0, &concat);
-			return estx_add_term(estx, *term, concat);
-		} else {
-			return concat_from_ebnf(ebnf, prs, prs_concat, estx, 0, term);
-		}
-	}
-
-	estx_node_t concat;
-	concat_from_ebnf(ebnf, prs, prs_concat, estx, 0, &concat);
-
-	if (is_alt) {
-		estx_add_term(estx, *term, concat);
-		alt_from_ebnf(ebnf, prs, prs_alt, estx, 1, term);
-	} else {
-		alt_from_ebnf(ebnf, prs, prs_alt, estx, 1, &concat);
-		estx_term_alt(estx, concat, term);
-	}
-
-	return 0;
-}
-
-static int rules_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *root)
-{
-	prs_node_t prs_rule, prs_rname;
-	prs_get_rule(prs, node, ebnf->rule, &prs_rule);
-	prs_get_rule(prs, prs_rule, ebnf->rname, &prs_rname);
-
-	tok_t str = {0};
-	prs_get_str(prs, prs_rname, &str);
-	strv_t name = lex_get_tok_val(prs->lex, str);
-
-	estx_node_t rule;
-	if (estx_find_rule(estx, name, &rule)) {
-		estx_rule(estx, name, &rule);
-	}
-
-	prs_node_t prs_alt;
-	prs_get_rule(prs, prs_rule, ebnf->alt, &prs_alt);
-	estx_node_t alt;
-	alt_from_ebnf(ebnf, prs, prs_alt, estx, 0, &alt);
-	estx_add_term(estx, rule, alt);
-
-	if (root) {
-		*root = rule;
-	}
-
-	prs_node_t rules;
-	if (prs_get_rule(prs, node, ebnf->rules, &rules)) {
+	if (prs_get_rule(prs, node, sequence_rule, &node)) {
+		*term = first;
 		return 0;
 	}
 
-	return rules_from_ebnf(ebnf, prs, rules, estx, NULL);
+	estx_node_t last = first;
+	do {
+		estx_node_t next;
+		if (prs_get_rule(prs, node, item_rule, &item) || convert_item(ebnf, prs, item, estx, &next) ||
+		    estx_add_term(estx, last, next)) {
+			return 1;
+		}
+
+		last = next;
+	} while (prs_get_rule(prs, node, sequence_rule, &node) == 0);
+
+	return wrap(estx, first, term);
+}
+
+static int concat_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *term)
+{
+	return sequence_from_ebnf(ebnf, prs, node, estx, ebnf->concat, ebnf->factor, factor_from_ebnf, estx_term_con, term);
+}
+
+static int alt_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *term)
+{
+	return sequence_from_ebnf(ebnf, prs, node, estx, ebnf->alt, ebnf->concat, concat_from_ebnf, estx_term_alt, term);
+}
+
+static int rule_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t node, estx_t *estx, estx_node_t *rule)
+{
+	prs_node_t prs_rule, prs_rname, prs_alt;
+	estx_node_t alt;
+	if (prs_get_rule(prs, node, ebnf->rule, &prs_rule) || prs_get_rule(prs, prs_rule, ebnf->rname, &prs_rname) ||
+	    prs_get_rule(prs, prs_rule, ebnf->alt, &prs_alt)) {
+		return 1;
+	}
+
+	return rule_from_name(prs, prs_rname, estx, rule) || alt_from_ebnf(ebnf, prs, prs_alt, estx, &alt) ||
+	       estx_add_term(estx, *rule, alt);
 }
 
 int estx_from_ebnf(const ebnf_t *ebnf, const prs_t *prs, prs_node_t root, estx_t *estx, estx_node_t *rule)
 {
-	if (ebnf == NULL) {
-		return 0;
+	if (ebnf == NULL || estx == NULL) {
+		return 1;
 	}
 
 	prs_node_t febnf, rules;
-	prs_get_rule(prs, root, ebnf->ebnf, &febnf);
-	prs_get_rule(prs, febnf, ebnf->rules, &rules);
+	if (prs_get_rule(prs, root, ebnf->ebnf, &febnf) || prs_get_rule(prs, febnf, ebnf->rules, &rules)) {
+		return 1;
+	}
 
-	return rules_from_ebnf(ebnf, prs, rules, estx, rule);
+	uint nodes  = estx->nodes.cnt;
+	size_t used = estx->strs.used;
+	estx_node_t first, current;
+	estx_node_t *next = &first;
+	do {
+		if (rule_from_ebnf(ebnf, prs, rules, estx, next)) {
+			list_reset(&estx->nodes, nodes);
+			strvbuf_reset(&estx->strs, used);
+			return 1;
+		}
+
+		next = &current;
+	} while (prs_get_rule(prs, rules, ebnf->rules, &rules) == 0);
+
+	if (rule) {
+		*rule = first;
+	}
+	return 0;
 }

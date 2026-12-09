@@ -12,7 +12,10 @@ typedef enum eprs_node_type_e {
 typedef struct eprs_node_data_s {
 	eprs_node_type_t type;
 	union {
-		estx_node_t rule;
+		struct {
+			estx_node_t id;
+			uint start;
+		} rule;
 		tok_t literal;
 		tok_t tok;
 		int alt;
@@ -51,7 +54,7 @@ void eprs_reset(eprs_t *eprs, uint cnt)
 	tree_reset(&eprs->nodes, cnt);
 }
 
-int eprs_node_rule(eprs_t *eprs, estx_node_t rule, eprs_node_t *node)
+static int eprs_node_rule_at(eprs_t *eprs, estx_node_t rule, uint start, eprs_node_t *node)
 {
 	if (eprs == NULL) {
 		return 1;
@@ -65,10 +68,15 @@ int eprs_node_rule(eprs_t *eprs, estx_node_t rule, eprs_node_t *node)
 
 	*data = (eprs_node_data_t){
 		.type	  = EPRS_NODE_RULE,
-		.val.rule = rule,
+		.val.rule = {.id = rule, .start = start},
 	};
 
 	return 0;
+}
+
+int eprs_node_rule(eprs_t *eprs, estx_node_t rule, eprs_node_t *node)
+{
+	return eprs_node_rule_at(eprs, rule, 0, node);
 }
 
 int eprs_node_tok(eprs_t *eprs, tok_t tok, eprs_node_t *node)
@@ -136,7 +144,7 @@ int eprs_get_rule(const eprs_t *eprs, eprs_node_t parent, estx_node_t rule, eprs
 	}
 
 	const eprs_node_data_t *data = tree_get(&eprs->nodes, parent);
-	if (data && data->type == EPRS_NODE_RULE && data->val.rule == rule) {
+	if (data && data->type == EPRS_NODE_RULE && data->val.rule.id == rule) {
 		if (node) {
 			*node = parent;
 		}
@@ -148,7 +156,7 @@ int eprs_get_rule(const eprs_t *eprs, eprs_node_t parent, estx_node_t rule, eprs
 	{
 		switch (data->type) {
 		case EPRS_NODE_RULE:
-			if (data->val.rule == rule) {
+			if (data->val.rule.id == rule) {
 				if (node) {
 					*node = child;
 				}
@@ -166,6 +174,13 @@ int eprs_get_str(const eprs_t *eprs, eprs_node_t parent, tok_t *out)
 {
 	if (eprs == NULL || out == NULL) {
 		return 1;
+	}
+
+	if (out->len == 0) {
+		const eprs_node_data_t *rule = tree_get(&eprs->nodes, parent);
+		if (rule && rule->type == EPRS_NODE_RULE) {
+			out->start = rule->val.rule.start;
+		}
 	}
 
 	eprs_node_t child;
@@ -216,7 +231,7 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 		uint nodes_cnt = eprs->nodes.cnt;
 		eprs_node_t child;
 		uint cur = *off;
-		if (eprs_node_rule(eprs, term->val.rule, &child) || eprs_parse_rule(eprs, term->val.rule, off, child, err)) {
+		if (eprs_node_rule_at(eprs, term->val.rule, *off, &child) || eprs_parse_rule(eprs, term->val.rule, off, child, err)) {
 			eprs_reset(eprs, nodes_cnt);
 			*off = cur;
 			return 1;
@@ -316,11 +331,11 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 		break;
 	}
 	case ESTX_TERM_CON: {
+		uint nodes_cnt	  = eprs->nodes.cnt;
 		uint cur	  = *off;
 		estx_node_t terms = term->val.terms;
 		estx_node_foreach(&eprs->estx->nodes, terms, term)
 		{
-			uint nodes_cnt = eprs->nodes.cnt;
 			if (eprs_parse_terms(eprs, rule, terms, off, node, err, term)) {
 				log_trace("cparse.eprs", "con: failed");
 				eprs_reset(eprs, nodes_cnt);
@@ -333,11 +348,11 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 		return 0;
 	}
 	case ESTX_TERM_GROUP: {
+		uint nodes_cnt	  = eprs->nodes.cnt;
 		uint cur	  = *off;
 		estx_node_t terms = term->val.terms;
 		estx_node_foreach(&eprs->estx->nodes, terms, term)
 		{
-			uint nodes_cnt = eprs->nodes.cnt;
 			if (eprs_parse_terms(eprs, rule, terms, off, node, err, term)) {
 				log_trace("cparse.eprs", "group: failed");
 				eprs_reset(eprs, nodes_cnt);
@@ -370,17 +385,12 @@ static int eprs_parse_terms(eprs_t *eprs, estx_node_t rule, estx_node_t term_id,
 		return ret;
 	}
 
-	int opt = (term->occ & ESTX_TERM_OCC_OPT) && !(term->occ & ESTX_TERM_OCC_REP);
-	int rep = !(term->occ & ESTX_TERM_OCC_OPT) && (term->occ & ESTX_TERM_OCC_REP);
-
-	if (ret && opt) {
-		*off = cur;
+	if (term->occ == ESTX_TERM_OCC_OPT) {
 		return 0;
 	}
 
-	if (ret && rep) {
+	if (ret && term->occ == ESTX_TERM_OCC_REP) {
 		log_trace("cparse.eprs", "rep: failed");
-		*off = cur;
 		return ret;
 	}
 
@@ -493,7 +503,7 @@ static size_t print_nodes(void *data, dst_t dst, const void *priv)
 	const eprs_node_data_t *node = data;
 	switch (node->type) {
 	case EPRS_NODE_RULE: {
-		dst.off += dputf(dst, "%d\n", node->val.rule);
+		dst.off += dputf(dst, "%d\n", node->val.rule.id);
 		break;
 	}
 	case EPRS_NODE_TOKEN: {

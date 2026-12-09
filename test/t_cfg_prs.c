@@ -1,7 +1,7 @@
 #include "file/cfg_prs.h"
 
 #include "log.h"
-#include "mem.h"
+#include "t_parse_alloc.h"
 #include "test.h"
 
 TEST(cfg_prs_init_free)
@@ -17,6 +17,52 @@ TEST(cfg_prs_init_free)
 
 	cfg_prs_free(NULL);
 
+	END;
+}
+
+typedef struct {
+	parse_storage_t storage;
+	void **allocated;
+} cfg_grammar_storage_t;
+
+static void *cfg_grammar_alloc(alloc_t *alloc, size_t size)
+{
+	cfg_grammar_storage_t *fixture = alloc->priv;
+	if (*fixture->allocated != NULL) {
+		return NULL;
+	}
+
+	return parse_alloc(alloc, size);
+}
+
+TESTP(cfg_prs_init_grammar_allocation_failure, int fail_after_lexer)
+{
+	START;
+
+	static _Alignas(max_align_t) unsigned char bytes[1024 * 1024];
+	cfg_prs_t prs = {0};
+	/* Fail the next allocation after the lexer tokens or the output grammar nodes are allocated. */
+	cfg_grammar_storage_t fixture = {
+		.storage   = {.data = bytes, .capacity = sizeof(bytes)},
+		.allocated = fail_after_lexer ? &prs.lex.toks.data : &prs.estx.nodes.data,
+	};
+	alloc_t alloc = {.alloc = cfg_grammar_alloc, .realloc = parse_realloc, .priv = &fixture};
+
+	EXPECT_NULL(cfg_prs_init(&prs, alloc));
+	EXPECT_NULL(prs.lex.toks.data);
+	EXPECT_NULL(prs.lex.words.buf.data);
+	EXPECT_NULL(prs.lex.words.off.data);
+	EXPECT_NULL(prs.estx.nodes.data);
+	EXPECT_NULL(prs.estx.strs.data);
+	EXPECT_NULL(prs.eprs.nodes.data);
+
+	fixture.storage.used = 0;
+	alloc.alloc	     = parse_alloc;
+	EXPECT_PTR(cfg_prs_init(&prs, alloc), &prs);
+	estx_node_t entry = (estx_node_t)-1;
+	EXPECT_EQ(estx_find_rule(&prs.estx, STRV("file"), &entry), 0);
+	EXPECT_EQ(prs.file, entry);
+	cfg_prs_free(&prs);
 	END;
 }
 
@@ -306,6 +352,8 @@ STEST(cfg_prs)
 	SSTART;
 
 	RUN(cfg_prs_init_free);
+	RUNP(cfg_prs_init_grammar_allocation_failure, 1);
+	RUNP(cfg_prs_init_grammar_allocation_failure, 0);
 	cfg_prs_t prs = {0};
 	cfg_prs_init(&prs, ALLOC_STD);
 	RUNP(cfg_prs_null, &prs);

@@ -5,6 +5,20 @@
 #include "log.h"
 #include "str.h"
 
+static int cfg_prs_build_grammar(cfg_prs_t *cfg_prs, ebnf_t *ebnf, prs_t *prs, alloc_t alloc)
+{
+	if (ebnf_init(ebnf, alloc) == NULL || ebnf_get_stx(ebnf, alloc, DST_NONE()) == NULL || prs_init(prs, 1024, alloc) == NULL) {
+		return 1;
+	}
+
+	prs_node_t root;
+	if (prs_parse(prs, &cfg_prs->lex, &ebnf->stx, ebnf->file, &root, DST_NONE()) || estx_init(&cfg_prs->estx, 128, alloc) == NULL) {
+		return 1;
+	}
+
+	return estx_from_ebnf(ebnf, prs, root, &cfg_prs->estx, &cfg_prs->file);
+}
+
 cfg_prs_t *cfg_prs_init(cfg_prs_t *cfg_prs, alloc_t alloc)
 {
 	if (cfg_prs == NULL) {
@@ -30,29 +44,18 @@ cfg_prs_t *cfg_prs_init(cfg_prs_t *cfg_prs, alloc_t alloc)
 			      "name = (ALPHA | DIGIT | '_' | ':' | '.' | '=' | '+' | '?' | '-')+\n"
 			      "ent  = (tv NL)*\n");
 
-	if (lex_init(&cfg_prs->lex, 1, 512, alloc) == NULL) {
-		log_error("cparse.bnf", "failed to intialize lexer");
+	*cfg_prs    = (cfg_prs_t){0};
+	ebnf_t ebnf = {0};
+	prs_t prs   = {0};
+	int failed  = lex_init(&cfg_prs->lex, 1, 512, alloc) == NULL || lex_tokenize(&cfg_prs->lex, cfg_bnf, STRV(__FILE__), line) ||
+		     cfg_prs_build_grammar(cfg_prs, &ebnf, &prs, alloc);
+	prs_free(&prs);
+	ebnf_free(&ebnf);
+	if (failed || eprs_init(&cfg_prs->eprs, 256, alloc) == NULL) {
+		cfg_prs_free(cfg_prs);
 		return NULL;
 	}
 
-	lex_tokenize(&cfg_prs->lex, cfg_bnf, STRV(__FILE__), line);
-
-	ebnf_t ebnf = {0};
-	ebnf_init(&ebnf, alloc);
-	ebnf_get_stx(&ebnf, alloc, DST_NONE());
-
-	prs_t prs = {0};
-	prs_init(&prs, 1024, ALLOC_STD);
-
-	prs_node_t prs_root;
-	prs_parse(&prs, &cfg_prs->lex, &ebnf.stx, ebnf.file, &prs_root, DST_NONE());
-
-	ebnf_free(&ebnf);
-
-	estx_init(&cfg_prs->estx, 128, ALLOC_STD);
-	estx_from_ebnf(&ebnf, &prs, prs_root, &cfg_prs->estx, NULL);
-
-	estx_find_rule(&cfg_prs->estx, STRV("file"), &cfg_prs->file);
 	estx_find_rule(&cfg_prs->estx, STRV("cfg"), &cfg_prs->cfg);
 	estx_find_rule(&cfg_prs->estx, STRV("tv"), &cfg_prs->tv);
 	estx_find_rule(&cfg_prs->estx, STRV("vals"), &cfg_prs->vals);
@@ -68,10 +71,6 @@ cfg_prs_t *cfg_prs_init(cfg_prs_t *cfg_prs, alloc_t alloc)
 	estx_find_rule(&cfg_prs->estx, STRV("tbl"), &cfg_prs->tbl);
 	estx_find_rule(&cfg_prs->estx, STRV("name"), &cfg_prs->name);
 	estx_find_rule(&cfg_prs->estx, STRV("ent"), &cfg_prs->ent);
-
-	prs_free(&prs);
-
-	eprs_init(&cfg_prs->eprs, 256, alloc);
 
 	return cfg_prs;
 }

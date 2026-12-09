@@ -2,7 +2,7 @@
 
 #include "ebnf.h"
 #include "log.h"
-#include "mem.h"
+#include "t_parse_alloc.h"
 #include "test.h"
 
 TEST(eprs_init_free)
@@ -731,33 +731,49 @@ TEST(eprs_parse_group)
 	END;
 }
 
-TEST(eprs_parse_opt)
+/* ('a' 'b')? 'a' exercises a partial match of the optional group as well as a full match. */
+TESTP(eprs_parse_opt, strv_t source, int expected)
 {
 	START;
 
-	lex_t lex  = {0};
-	strv_t src = STRV("");
-	lex_init(&lex, 0, 1, ALLOC_STD);
-	lex_tokenize(&lex, src, STRV(__FILE__), __LINE__ - 2);
+	_Alignas(max_align_t) unsigned char bytes[1024];
+	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
 
+	lex_t lex   = {0};
 	estx_t estx = {0};
-	estx_init(&estx, 2, ALLOC_STD);
-
 	eprs_t eprs = {0};
-	eprs_init(&eprs, 2, ALLOC_STD);
+	EXPECT_NOT_NULL(lex_init(&lex, 0, (uint)source.len, alloc));
+	EXPECT_EQ(lex_tokenize(&lex, source, STRV("input"), 0), 0);
+	EXPECT_NOT_NULL(estx_init(&estx, 8, alloc));
+	EXPECT_NOT_NULL(eprs_init(&eprs, 8, alloc));
 
-	estx_node_t rule;
-	estx_rule(&estx, STRV("rule"), &rule);
-	estx_node_t term;
-	estx_term_lit(&estx, STRV("a"), ESTX_TERM_OCC_OPT, &term);
-	estx_add_term(&estx, rule, term);
+	estx_node_t rule, a, b, optional, required, sequence;
+	EXPECT_EQ(estx_rule(&estx, STRV("rule"), &rule), 0);
+	EXPECT_EQ(estx_term_lit(&estx, STRV("a"), ESTX_TERM_OCC_ONE, &a), 0);
+	EXPECT_EQ(estx_term_lit(&estx, STRV("b"), ESTX_TERM_OCC_ONE, &b), 0);
+	EXPECT_EQ(estx_add_term(&estx, a, b), 0);
+	EXPECT_EQ(estx_term_group(&estx, a, ESTX_TERM_OCC_OPT, &optional), 0);
+	EXPECT_EQ(estx_term_lit(&estx, STRV("a"), ESTX_TERM_OCC_ONE, &required), 0);
+	EXPECT_EQ(estx_add_term(&estx, optional, required), 0);
+	EXPECT_EQ(estx_term_con(&estx, optional, &sequence), 0);
+	EXPECT_EQ(estx_add_term(&estx, rule, sequence), 0);
 
-	EXPECT_EQ(eprs_parse(&eprs, &lex, &estx, rule, NULL, DST_NONE()), 0);
+	eprs_node_t root = (eprs_node_t)-1;
+	int ret		 = eprs_parse(&eprs, &lex, &estx, rule, &root, DST_NONE());
+	EXPECT_EQ(ret, expected);
+	if (ret == 0) {
+		tok_t span = {0};
+		EXPECT_EQ(eprs_get_str(&eprs, root, &span), 0);
+		EXPECT_EQ(span.start, 0u);
+		EXPECT_EQ(span.len, source.len);
+	} else {
+		EXPECT_EQ(root, (eprs_node_t)-1);
+	}
 
+	eprs_free(&eprs);
 	estx_free(&estx);
 	lex_free(&lex);
-	eprs_free(&eprs);
-
 	END;
 }
 
@@ -1148,7 +1164,9 @@ TEST(eprs_parse)
 	RUN(eprs_parse_con);
 	RUN(eprs_parse_group_failed);
 	RUN(eprs_parse_group);
-	RUN(eprs_parse_opt);
+	RUNP(eprs_parse_opt, STRV("a"), 0);
+	RUNP(eprs_parse_opt, STRV("aba"), 0);
+	RUNP(eprs_parse_opt, STRV("ababa"), 1);
 	RUN(eprs_parse_rep_failed);
 	RUN(eprs_parse_rep_loop);
 	RUN(eprs_parse_rep);

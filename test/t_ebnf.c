@@ -1,7 +1,6 @@
 #include "ebnf.h"
 
-#include "log.h"
-#include "mem.h"
+#include "t_parse_alloc.h"
 #include "test.h"
 
 TEST(ebnf_init_free)
@@ -107,7 +106,7 @@ TEST(estx_from_ebnf)
 	estx_t new_stx = {0};
 	estx_init(&new_stx, 10, ALLOC_STD);
 	estx_node_t root;
-	EXPECT_EQ(estx_from_ebnf(NULL, &prs, prs_root, &new_stx, &root), 0);
+	EXPECT_EQ(estx_from_ebnf(NULL, &prs, prs_root, &new_stx, &root), 1);
 	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, prs_root, &new_stx, &root), 0);
 	EXPECT_EQ(root, 0);
 
@@ -242,71 +241,155 @@ TEST(estx_from_ebnf)
 	END;
 }
 
-TEST(estx_from_ebnf_custom)
+static _Alignas(max_align_t) unsigned char bytes[1024 * 1024];
+
+TEST(estx_from_ebnf_owns_text)
 {
 	START;
 
-	ebnf_t ebnf = {0};
-	ebnf_init(&ebnf, ALLOC_STD);
-	ebnf_get_stx(&ebnf, ALLOC_STD, DST_NONE());
+	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	char source[]		= "start = prefix DIGIT \"tail\"\nprefix = 'head'\n";
+	ebnf_t ebnf		= {0};
+	lex_t lex		= {0};
+	prs_t prs		= {0};
+	estx_t estx		= {0};
+	EXPECT_NOT_NULL(ebnf_init(&ebnf, alloc));
+	EXPECT_NOT_NULL(ebnf_get_stx(&ebnf, alloc, DST_NONE()));
+	EXPECT_NOT_NULL(lex_init(&lex, 0, sizeof(source) - 1, alloc));
+	EXPECT_EQ(lex_tokenize(&lex, STRV(source), STRV("grammar"), 0), 0);
+	EXPECT_NOT_NULL(prs_init(&prs, 256, alloc));
 
-	prs_t prs = {0};
-	prs_init(&prs, 100, ALLOC_STD);
+	prs_node_t file = (prs_node_t)-1;
+	EXPECT_EQ(prs_parse(&prs, &lex, &ebnf.stx, ebnf.file, &file, DST_NONE()), 0);
+	EXPECT_NOT_NULL(estx_init(&estx, 16, alloc));
+	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, NULL), 0);
 
-	estx_t new_stx = {0};
-	estx_init(&new_stx, 10, ALLOC_STD);
-
-	prs.stx = &ebnf.stx;
-
-	prs_node_t file, pebnf, rs_lit, r_lit, a_lit, c_lit, f_lit, t_lit, node;
-	prs_node_rule(&prs, ebnf.file, &file);
-	prs_node_rule(&prs, ebnf.ebnf, &pebnf);
-	prs_add_node(&prs, file, pebnf);
-	prs_node_rule(&prs, ebnf.rules, &rs_lit);
-	prs_add_node(&prs, pebnf, rs_lit);
-	prs_node_rule(&prs, ebnf.rule, &r_lit);
-	prs_add_node(&prs, rs_lit, r_lit);
-	prs_node_rule(&prs, ebnf.alt, &a_lit);
-	prs_add_node(&prs, r_lit, a_lit);
-	prs_node_rule(&prs, ebnf.concat, &c_lit);
-	prs_add_node(&prs, a_lit, c_lit);
-	prs_node_rule(&prs, ebnf.factor, &f_lit);
-	prs_add_node(&prs, c_lit, f_lit);
-	prs_node_rule(&prs, ebnf.term, &t_lit);
-	prs_add_node(&prs, f_lit, t_lit);
-	prs_node_rule(&prs, ebnf.literal, &node);
-	prs_add_node(&prs, t_lit, node);
-
-	prs_node_t rs_grp, r_grp, a_grp, c_grp, f_grp, t_grp;
-	prs_node_rule(&prs, ebnf.rules, &rs_grp);
-	prs_add_node(&prs, rs_lit, rs_grp);
-	prs_node_rule(&prs, ebnf.rule, &r_grp);
-	prs_add_node(&prs, rs_grp, r_grp);
-	prs_node_rule(&prs, ebnf.alt, &a_grp);
-	prs_add_node(&prs, r_grp, a_grp);
-	prs_node_rule(&prs, ebnf.concat, &c_grp);
-	prs_add_node(&prs, a_grp, c_grp);
-	prs_node_rule(&prs, ebnf.factor, &f_grp);
-	prs_add_node(&prs, c_grp, f_grp);
-	prs_node_rule(&prs, ebnf.term, &t_grp);
-	prs_add_node(&prs, f_grp, t_grp);
-	prs_node_rule(&prs, ebnf.group, &node);
-	prs_add_node(&prs, t_grp, node);
-
-	prs_node_rule(&prs, ebnf.opt_rep, &node);
-	prs_add_node(&prs, f_grp, node);
-
-	estx_node_t root;
-
-	log_set_quiet(0, 1);
-	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &new_stx, &root), 0);
-	EXPECT_EQ(root, 0);
-	log_set_quiet(0, 0);
-
-	estx_free(&new_stx);
 	prs_free(&prs);
+	lex_free(&lex);
 	ebnf_free(&ebnf);
+	mem_set(source, 'x', sizeof(source) - 1);
 
+	char buf[64] = {0};
+	estx_print(&estx, DST_BUF(buf));
+	EXPECT_STR(buf, "start = prefix DIGIT 'tail'\nprefix = 'head'\n");
+
+	estx_free(&estx);
+	END;
+}
+
+TEST(estx_from_ebnf_growth_failure)
+{
+	START;
+
+	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	strv_t source		= STRV("start = 'a'\nnext = ('b' | item) DIGIT\nitem = 'x'\n");
+
+	ebnf_t ebnf = {0};
+	lex_t lex   = {0};
+	prs_t prs   = {0};
+	prs_node_t file;
+	EXPECT_NOT_NULL(ebnf_init(&ebnf, alloc));
+	EXPECT_NOT_NULL(ebnf_get_stx(&ebnf, alloc, DST_NONE()));
+	EXPECT_NOT_NULL(lex_init(&lex, 0, (uint)source.len, alloc));
+	EXPECT_EQ(lex_tokenize(&lex, source, STRV("grammar"), 0), 0);
+	EXPECT_NOT_NULL(prs_init(&prs, 256, alloc));
+	EXPECT_EQ(prs_parse(&prs, &lex, &ebnf.stx, ebnf.file, &file, DST_NONE()), 0);
+
+	estx_t estx = {0};
+	estx_node_t start;
+	EXPECT_NOT_NULL(estx_init(&estx, 2, alloc));
+	EXPECT_EQ(estx_rule(&estx, STRV("start"), &start), 0);
+	size_t used		= estx.strs.used;
+	estx.strs.alloc.realloc = NULL;
+
+	estx_node_t root = (estx_node_t)-1;
+	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, &root), 1);
+	EXPECT_EQ(root, (estx_node_t)-1);
+	EXPECT_EQ(estx.nodes.cnt, 1u);
+	EXPECT_EQ(estx.strs.used, used);
+	EXPECT_NULL(list_get_next(&estx.nodes, start, NULL));
+
+	estx.strs.alloc.realloc = parse_realloc;
+	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, &root), 0);
+	EXPECT_EQ(root, start);
+	char buf[128] = {0};
+	estx_print(&estx, DST_BUF(buf));
+	EXPECT_STR(buf, source.data);
+
+	uint required = estx.nodes.cnt;
+	estx_free(&estx);
+
+	/* Refuse each node in turn, including forward references and the enclosing group and sequences. */
+	for (uint capacity = 1; capacity < required; capacity++) {
+		EXPECT_NOT_NULL(estx_init(&estx, capacity, alloc));
+		EXPECT_EQ(estx_rule(&estx, STRV("start"), &start), 0);
+		estx.nodes.alloc.realloc = NULL;
+		root			 = (estx_node_t)-1;
+		EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, &root), 1);
+		EXPECT_EQ(root, (estx_node_t)-1);
+		EXPECT_EQ(estx.nodes.cnt, 1u);
+		EXPECT_EQ(estx.strs.used, used);
+		EXPECT_NULL(list_get_next(&estx.nodes, start, NULL));
+		estx_free(&estx);
+	}
+	prs_free(&prs);
+	lex_free(&lex);
+	ebnf_free(&ebnf);
+	END;
+}
+
+TESTP(estx_from_ebnf_incomplete_rule, strv_t missing)
+{
+	START;
+
+	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
+	ebnf_t ebnf		= {0};
+	lex_t lex		= {0};
+	prs_t prs		= {0};
+	estx_t estx		= {0};
+	strv_t source		= STRV("start = 'a'\n");
+	EXPECT_NOT_NULL(ebnf_init(&ebnf, alloc));
+	EXPECT_NOT_NULL(ebnf_get_stx(&ebnf, alloc, DST_NONE()));
+	EXPECT_NOT_NULL(lex_init(&lex, 0, (uint)source.len, alloc));
+	EXPECT_EQ(lex_tokenize(&lex, source, STRV("grammar"), 0), 0);
+	EXPECT_NOT_NULL(prs_init(&prs, 64, alloc));
+
+	prs_node_t file = (prs_node_t)-1;
+	EXPECT_EQ(prs_parse(&prs, &lex, &ebnf.stx, ebnf.file, &file, DST_NONE()), 0);
+	EXPECT_NOT_NULL(estx_init(&estx, 4, alloc));
+	estx_node_t entry;
+	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, &entry), 0);
+
+	/* Drop one required child from the parsed production. */
+	stx_node_t rule = (stx_node_t)-1;
+	EXPECT_EQ(stx_find_rule(&ebnf.stx, missing, &rule), 0);
+	prs_node_t child = (prs_node_t)-1, parent = 0;
+	tree_foreach_all(&prs.nodes, parent)
+	{
+		if (prs_get_rule(&prs, parent, rule, &child) == 0) {
+			break;
+		}
+	}
+	EXPECT_EQ(prs_remove_node(&prs, child), 0);
+
+	uint nodes	 = estx.nodes.cnt;
+	size_t used	 = estx.strs.used;
+	estx_node_t root = (estx_node_t)-1;
+	EXPECT_EQ(estx_from_ebnf(&ebnf, &prs, file, &estx, &root), 1);
+	EXPECT_EQ(root, (estx_node_t)-1);
+	EXPECT_EQ(estx.nodes.cnt, nodes);
+	EXPECT_EQ(estx.strs.used, used);
+	char buf[32] = {0};
+	estx_print(&estx, DST_BUF(buf));
+	EXPECT_STR(buf, source.data);
+
+	estx_free(&estx);
+	prs_free(&prs);
+	lex_free(&lex);
+	ebnf_free(&ebnf);
 	END;
 }
 
@@ -317,7 +400,14 @@ STEST(ebnf)
 	RUN(ebnf_init_free);
 	RUN(ebnf_get_stx);
 	RUN(estx_from_ebnf);
-	RUN(estx_from_ebnf_custom);
+	RUN(estx_from_ebnf_owns_text);
+	RUNP(estx_from_ebnf_incomplete_rule, STRV("ebnf"));
+	RUNP(estx_from_ebnf_incomplete_rule, STRV("rules"));
+	RUNP(estx_from_ebnf_incomplete_rule, STRV("rname"));
+	RUNP(estx_from_ebnf_incomplete_rule, STRV("term"));
+	RUNP(estx_from_ebnf_incomplete_rule, STRV("literal"));
+	RUNP(estx_from_ebnf_incomplete_rule, STRV("tdouble"));
+	RUN(estx_from_ebnf_growth_failure);
 
 	SEND;
 }
