@@ -39,11 +39,11 @@ TESTP(cfg_prs_init_grammar_allocation_failure, int fail_after_lexer)
 {
 	START;
 
-	static _Alignas(max_align_t) unsigned char bytes[1024 * 1024];
+	static parse_slot_t slots[1024 * 1024 / sizeof(parse_slot_t)];
 	cfg_prs_t prs = {0};
 	/* Fail the next allocation after the lexer tokens or the output grammar nodes are allocated. */
 	cfg_grammar_storage_t fixture = {
-		.storage   = {.data = bytes, .capacity = sizeof(bytes)},
+		.storage   = PARSE_STORAGE(slots),
 		.allocated = fail_after_lexer ? &prs.lex.toks.data : &prs.estx.nodes.data,
 	};
 	alloc_t alloc = {.alloc = cfg_grammar_alloc, .realloc = parse_realloc, .priv = &fixture};

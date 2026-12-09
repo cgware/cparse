@@ -736,8 +736,8 @@ TESTP(eprs_parse_opt, strv_t source, int expected)
 {
 	START;
 
-	_Alignas(max_align_t) unsigned char bytes[1024];
-	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	parse_slot_t slots[1024 / sizeof(parse_slot_t)];
+	parse_storage_t storage = PARSE_STORAGE(slots);
 	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
 
 	lex_t lex   = {0};

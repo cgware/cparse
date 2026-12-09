@@ -241,13 +241,13 @@ TEST(estx_from_ebnf)
 	END;
 }
 
-static _Alignas(max_align_t) unsigned char bytes[1024 * 1024];
+static parse_slot_t slots[1024 * 1024 / sizeof(parse_slot_t)];
 
 TEST(estx_from_ebnf_owns_text)
 {
 	START;
 
-	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	parse_storage_t storage = PARSE_STORAGE(slots);
 	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
 	char source[]		= "start = prefix DIGIT \"tail\"\nprefix = 'head'\n";
 	ebnf_t ebnf		= {0};
@@ -282,7 +282,7 @@ TEST(estx_from_ebnf_growth_failure)
 {
 	START;
 
-	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	parse_storage_t storage = PARSE_STORAGE(slots);
 	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
 	strv_t source		= STRV("start = 'a'\nnext = ('b' | item) DIGIT\nitem = 'x'\n");
 
@@ -344,7 +344,7 @@ TESTP(estx_from_ebnf_incomplete_rule, strv_t missing)
 {
 	START;
 
-	parse_storage_t storage = {.data = bytes, .capacity = sizeof(bytes)};
+	parse_storage_t storage = PARSE_STORAGE(slots);
 	alloc_t alloc		= {.alloc = parse_alloc, .realloc = parse_realloc, .priv = &storage};
 	ebnf_t ebnf		= {0};
 	lex_t lex		= {0};

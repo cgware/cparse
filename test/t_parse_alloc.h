@@ -4,25 +4,31 @@
 #include "alloc.h"
 #include "mem.h"
 
+/* Each slot provides native alignment for pointer, integer and floating-point values. */
+typedef union {
+	void *ptr;
+	long long integer;
+	long double real;
+} parse_slot_t;
+
 typedef struct {
-	unsigned char *data;
+	parse_slot_t *slots;
 	size_t capacity;
 	size_t used;
 } parse_storage_t;
 
+#define PARSE_STORAGE(_slots) ((parse_storage_t){.slots = (_slots), .capacity = sizeof(_slots) / sizeof((_slots)[0])})
+
 static void *parse_alloc(alloc_t *alloc, size_t size)
 {
 	parse_storage_t *storage = alloc->priv;
-	size_t alignment	 = _Alignof(max_align_t);
-	size_t padding		 = (alignment - storage->used % alignment) % alignment;
-	size_t available	 = storage->capacity - storage->used;
-	if (padding > available || size > available - padding) {
+	size_t count		 = size / sizeof(parse_slot_t) + (size % sizeof(parse_slot_t) != 0);
+	if (count > storage->capacity - storage->used) {
 		return NULL;
 	}
 
-	storage->used += padding;
-	void *ptr = storage->data + storage->used;
-	storage->used += size;
+	void *ptr = storage->slots + storage->used;
+	storage->used += count;
 	return ptr;
 }
 
