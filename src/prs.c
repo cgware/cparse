@@ -199,7 +199,7 @@ typedef struct prs_parse_err_s {
 } prs_parse_err_t;
 
 static int prs_parse_rule(prs_t *prs, stx_node_t rule_id, uint *off, prs_node_t node, prs_parse_err_t *err);
-static int prs_parse_terms(prs_t *prs, stx_node_t rule, stx_node_t terms, uint *off, prs_node_t node, prs_parse_err_t *err);
+static int prs_parse_terms(prs_t *prs, stx_node_t rule, stx_node_t terms, uint *off, prs_node_t *first, prs_parse_err_t *err);
 
 static int prs_cache_prepare(prs_t *prs)
 {
@@ -299,7 +299,18 @@ static void prs_parse_diag_tick(prs_t *prs, stx_node_t rule, stx_node_t term, ui
 	}
 }
 
-static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint *off, prs_node_t node, prs_parse_err_t *err)
+static int prs_parse_alternative(prs_t *prs, stx_node_t rule, stx_node_t terms, uint *off, prs_node_t *first, prs_parse_err_t *err)
+{
+	uint nodes_cnt = prs->nodes.cnt;
+	if (prs_parse_terms(prs, rule, terms, off, first, err)) {
+		arr_reset(&prs->nodes, nodes_cnt);
+		return 1;
+	}
+
+	return 0;
+}
+
+static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint *off, prs_node_t *first, prs_parse_err_t *err)
 {
 	const stx_node_data_t *term = stx_get_node(prs->stx, term_id);
 	prs->diag.term_calls++;
@@ -325,7 +336,7 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 			return 1;
 		}
 
-		prs_add_node(prs, node, child);
+		*first = child;
 		return 0;
 	}
 	case STX_TERM_TOK: {
@@ -339,13 +350,11 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 		tok_t tok = lex_get_tok(prs->lex, *off);
 
 		if (tok.type & (1 << tok_type)) {
-			prs_node_t token;
-			if (prs_node_tok(prs, (tok_t){.type = tok_type, .start = tok.start, .len = tok.len}, &token)) {
+			if (prs_node_tok(prs, (tok_t){.type = tok_type, .start = tok.start, .len = tok.len}, first)) {
 				err->node_failed = 1;
 				return 1;
 			}
 
-			prs_add_node(prs, node, token);
 			log_trace("cparse.prs", "%.*s: success +%d", (int)len, buf, tok.len);
 			*off += tok.len;
 			return 0;
@@ -401,22 +410,18 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 			}
 		}
 
-		prs_node_t lit;
-		if (prs_node_lit(prs, *off, (uint)literal.len, &lit)) {
+		if (prs_node_lit(prs, *off, (uint)literal.len, first)) {
 			err->node_failed = 1;
 			return 1;
 		}
 
-		prs_add_node(prs, node, lit);
 		log_trace("cparse.prs", "\'%*s\': success +%d", literal.len, literal.data, literal.len);
 		*off += (uint)literal.len;
 		return 0;
 	}
 	case STX_TERM_OR: {
 		prs->diag.term_or_calls++;
-		uint nodes_cnt = prs->nodes.cnt;
-		uint cur       = *off;
-		if (!prs_parse_terms(prs, rule, term->val.orv.l, off, node, err)) {
+		if (!prs_parse_alternative(prs, rule, term->val.orv.l, off, first, err)) {
 			log_trace("cparse.prs", "left: success");
 			return 0;
 		}
@@ -427,21 +432,14 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 
 		log_trace("cparse.prs", "left: failed");
 		prs->diag.backtracks++;
-		if (prs->nodes.cnt != nodes_cnt) {
-			prs_reset(prs, nodes_cnt);
-		}
 
-		if (!prs_parse_terms(prs, rule, term->val.orv.r, off, node, err)) {
+		if (!prs_parse_alternative(prs, rule, term->val.orv.r, off, first, err)) {
 			log_trace("cparse.prs", "right: success");
 			return 0;
 		}
 
 		log_trace("cparse.prs", "right: failed");
 		prs->diag.backtracks++;
-		if (prs->nodes.cnt != nodes_cnt) {
-			prs_reset(prs, nodes_cnt);
-		}
-		*off = cur;
 		return 1;
 	}
 	default: log_warn("cparse.prs", "unknown term type: %d", term->type); break;
@@ -450,15 +448,23 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 	return 1;
 }
 
-static int prs_parse_terms(prs_t *prs, stx_node_t rule, stx_node_t terms, uint *off, prs_node_t node, prs_parse_err_t *err)
+static int prs_parse_terms(prs_t *prs, stx_node_t rule, stx_node_t terms, uint *off, prs_node_t *first, prs_parse_err_t *err)
 {
+	*first	 = (prs_node_t)-1;
 	uint cur = *off;
 	const stx_node_data_t *data;
 	stx_node_foreach(&prs->stx->nodes, terms, data)
 	{
-		if (prs_parse_term(prs, rule, terms, off, node, err)) {
+		prs_node_t child = (prs_node_t)-1;
+		if (prs_parse_term(prs, rule, terms, off, &child, err)) {
 			*off = cur;
 			return 1;
+		}
+
+		if (*first == (prs_node_t)-1) {
+			*first = child;
+		} else if (child != (prs_node_t)-1) {
+			tree_app(&prs->nodes, *first, child);
 		}
 	}
 
@@ -476,7 +482,13 @@ static int prs_parse_rule(prs_t *prs, stx_node_t rule, uint *off, prs_node_t nod
 		return 1;
 	}
 
-	if (prs_parse_terms(prs, rule, rule, off, node, err)) {
+	prs_node_t first;
+	int failed = prs_parse_terms(prs, rule, rule, off, &first, err);
+	if (first != (prs_node_t)-1) {
+		prs_add_node(prs, node, first);
+	}
+
+	if (failed) {
 		log_trace("cparse.prs", "<%d>: failed", rule);
 		prs_cache_fail(prs, rule, cur);
 		prs->diag.memo_stores++;

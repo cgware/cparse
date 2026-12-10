@@ -613,6 +613,54 @@ TEST(prs_parse_or_r)
 	END;
 }
 
+TEST(prs_parse_or_discards_partial_match)
+{
+	START;
+
+	test_alloc_t pool;
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(4096)];
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+
+	lex_t lex = {0};
+	lex_init(&lex, 0, 4, alloc);
+	lex_tokenize(&lex, STRV("pab!"), STRV("input"), 0);
+
+	/* entry = 'p' (LOWER LOWER 'x' | 'a' 'b') '!' */
+	stx_t stx = {0};
+	stx_init(&stx, 16, alloc);
+	stx_node_t entry, left, right, choice, term;
+	stx_rule(&stx, STRV("entry"), &entry);
+	stx_term_tok(&stx, TOK_LOWER, &left);
+	stx_term_tok(&stx, TOK_LOWER, &term);
+	stx_add_term(&stx, left, term);
+	stx_term_lit(&stx, STRV("x"), &term);
+	stx_add_term(&stx, left, term);
+	stx_term_lit(&stx, STRV("a"), &right);
+	stx_term_lit(&stx, STRV("b"), &term);
+	stx_add_term(&stx, right, term);
+	stx_term_or(&stx, left, right, &choice);
+	stx_term_lit(&stx, STRV("p"), &term);
+	stx_add_term(&stx, entry, term);
+	stx_add_term(&stx, entry, choice);
+	stx_term_lit(&stx, STRV("!"), &term);
+	stx_add_term(&stx, entry, term);
+
+	prs_t prs = {0};
+	prs_init(&prs, 0, alloc);
+	prs_node_t root = (prs_node_t)-1;
+	EXPECT_EQ(prs_parse(&prs, &lex, &stx, entry, &root, DST_NONE()), 0);
+	EXPECT_EQ(prs.nodes.cnt, 5u);
+	char buf[128] = {0};
+	prs_print(&prs, root, DST_BUF(buf));
+	EXPECT_STR(buf, "entry\n├─'p'\n├─'a'\n├─'b'\n└─'!'\n");
+
+	prs_free(&prs);
+	stx_free(&stx);
+	lex_free(&lex);
+	EXPECT(test_alloc_clean(&pool));
+	END;
+}
+
 TEST(prs_parse_or_unexpected)
 {
 	START;
@@ -907,6 +955,7 @@ TEST(prs_parse)
 	RUN(prs_parse_literal);
 	RUN(prs_parse_or_l);
 	RUN(prs_parse_or_r);
+	RUN(prs_parse_or_discards_partial_match);
 	RUN(prs_parse_or_unexpected);
 	RUN(prs_parse_empty_syntax);
 	RUNP(prs_parse_allocation_failure, 0);
