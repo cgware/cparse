@@ -584,6 +584,53 @@ TEST(eprs_parse_alt)
 	END;
 }
 
+/* entry = (pair | 'a')+  with  pair = 'a' 'b' */
+TEST(eprs_parse_partial_rule_in_repetition)
+{
+	START;
+
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(2048)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+
+	lex_t lex   = {0};
+	estx_t estx = {0};
+	eprs_t eprs = {0};
+	lex_init(&lex, 0, 3, alloc);
+	lex_tokenize(&lex, STRV("aba"), STRV("input"), 0);
+	estx_init(&estx, 16, alloc);
+	eprs_init(&eprs, 8, alloc);
+
+	estx_node_t entry, pair, a, b, sequence, left, right, choice, repeated;
+	estx_rule(&estx, STRV("entry"), &entry);
+	estx_rule(&estx, STRV("pair"), &pair);
+	estx_term_lit(&estx, STRV("a"), ESTX_TERM_OCC_ONE, &a);
+	estx_term_lit(&estx, STRV("b"), ESTX_TERM_OCC_ONE, &b);
+	estx_add_term(&estx, a, b);
+	estx_term_con(&estx, a, &sequence);
+	estx_add_term(&estx, pair, sequence);
+
+	estx_term_rule(&estx, pair, ESTX_TERM_OCC_ONE, &left);
+	estx_term_lit(&estx, STRV("a"), ESTX_TERM_OCC_ONE, &right);
+	estx_add_term(&estx, left, right);
+	estx_term_alt(&estx, left, &choice);
+	estx_term_group(&estx, choice, ESTX_TERM_OCC_REP, &repeated);
+	estx_add_term(&estx, entry, repeated);
+
+	eprs_node_t root = (eprs_node_t)-1;
+	EXPECT_EQ(eprs_parse(&eprs, &lex, &estx, entry, &root, DST_NONE()), 0);
+	EXPECT_EQ(eprs.nodes.cnt, 5u);
+	char buf[128] = {0};
+	eprs_print(&eprs, root, DST_BUF(buf));
+	EXPECT_STR(buf, "0\n├─1\n│ ├─'a'\n│ └─'b'\n└─'a'\n");
+
+	eprs_free(&eprs);
+	estx_free(&estx);
+	lex_free(&lex);
+	EXPECT(test_alloc_clean(&pool));
+	END;
+}
+
 TEST(eprs_parse_con_failed)
 {
 	START;
@@ -1162,6 +1209,7 @@ TEST(eprs_parse)
 	RUN(eprs_parse_literal);
 	RUN(eprs_parse_alt_failed);
 	RUN(eprs_parse_alt);
+	RUN(eprs_parse_partial_rule_in_repetition);
 	RUN(eprs_parse_con_failed);
 	RUN(eprs_parse_con);
 	RUN(eprs_parse_group_failed);

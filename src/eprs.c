@@ -232,7 +232,7 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 		eprs_node_t child;
 		uint cur = *off;
 		if (eprs_node_rule_at(eprs, term->val.rule, *off, &child) || eprs_parse_rule(eprs, term->val.rule, off, child, err)) {
-			eprs_reset(eprs, nodes_cnt);
+			arr_reset(&eprs->nodes, nodes_cnt);
 			*off = cur;
 			return 1;
 		}
@@ -317,12 +317,8 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 		estx_node_t terms = term->val.terms;
 		estx_node_foreach(&eprs->estx->nodes, terms, term)
 		{
-			uint cur       = *off;
-			uint nodes_cnt = eprs->nodes.cnt;
 			if (eprs_parse_terms(eprs, rule, terms, off, node, err, term)) {
 				log_trace("cparse.eprs", "alt: failed");
-				eprs_reset(eprs, nodes_cnt);
-				*off = cur;
 			} else {
 				log_trace("cparse.eprs", "alt: success");
 				return 0;
@@ -330,37 +326,23 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 		}
 		break;
 	}
-	case ESTX_TERM_CON: {
-		uint nodes_cnt	  = eprs->nodes.cnt;
-		uint cur	  = *off;
-		estx_node_t terms = term->val.terms;
-		estx_node_foreach(&eprs->estx->nodes, terms, term)
-		{
-			if (eprs_parse_terms(eprs, rule, terms, off, node, err, term)) {
-				log_trace("cparse.eprs", "con: failed");
-				eprs_reset(eprs, nodes_cnt);
-				*off = cur;
-				return 1;
-			} else {
-				log_trace("cparse.eprs", "con: success");
-			}
-		}
-		return 0;
-	}
+	case ESTX_TERM_CON:
 	case ESTX_TERM_GROUP: {
+		const char *kind  = term->type == ESTX_TERM_CON ? "con" : "group";
 		uint nodes_cnt	  = eprs->nodes.cnt;
 		uint cur	  = *off;
 		estx_node_t terms = term->val.terms;
 		estx_node_foreach(&eprs->estx->nodes, terms, term)
 		{
 			if (eprs_parse_terms(eprs, rule, terms, off, node, err, term)) {
-				log_trace("cparse.eprs", "group: failed");
-				eprs_reset(eprs, nodes_cnt);
+				log_trace("cparse.eprs", "%s: failed", kind);
+				if (eprs->nodes.cnt != nodes_cnt) {
+					eprs_reset(eprs, nodes_cnt);
+				}
 				*off = cur;
 				return 1;
-			} else {
-				log_trace("cparse.eprs", "group: success");
 			}
+			log_trace("cparse.eprs", "%s: success", kind);
 		}
 		return 0;
 	}
