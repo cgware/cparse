@@ -1,6 +1,5 @@
 #include "lex.h"
 
-#include "mem.h"
 #include "tok.h"
 
 typedef struct word_s {
@@ -116,18 +115,10 @@ lex_t *lex_init(lex_t *lex, uint words_cap, uint toks_cap, alloc_t alloc)
 		return NULL;
 	}
 
-	lex->chars     = s_chars;
-	lex->chars_len = sizeof(s_chars) / sizeof(uint);
-
-	if (words_cap > 0) {
-		if (strbuf_init(&lex->words, words_cap, words_cap * 8, alloc) == NULL) {
-			return NULL;
-		}
-	} else {
-		mem_set(&lex->words, 0, sizeof(strbuf_t));
-	}
-
-	if (arr_init(&lex->toks, toks_cap, sizeof(tok_t), alloc) == NULL) {
+	*lex = (lex_t){.chars = s_chars, .chars_len = sizeof(s_chars) / sizeof(*s_chars)};
+	if ((words_cap > 0 && strbuf_init(&lex->words, words_cap, words_cap * 8, alloc) == NULL) ||
+	    arr_init(&lex->toks, toks_cap, sizeof(tok_t), alloc) == NULL) {
+		lex_free(lex);
 		return NULL;
 	}
 

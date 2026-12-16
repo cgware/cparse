@@ -42,19 +42,12 @@ make_t *make_init(make_t *make, uint arrs_cap, uint acts_cap, uint targets_cap, 
 		return NULL;
 	}
 
-	if (list_init(&make->arrs, arrs_cap, sizeof(make_str_data_t), alloc) == NULL) {
-		return NULL;
-	}
-
-	if (list_init(&make->acts, acts_cap, sizeof(make_act_data_t), alloc) == NULL) {
-		return NULL;
-	}
-
-	if (list_init(&make->targets, targets_cap, sizeof(make_rule_target_data_t), alloc) == NULL) {
-		return NULL;
-	}
-
-	if (strvbuf_init(&make->strs, strs_cap, 8, alloc) == NULL) {
+	*make = (make_t){0};
+	if (list_init(&make->arrs, arrs_cap, sizeof(make_str_data_t), alloc) == NULL ||
+	    list_init(&make->acts, acts_cap, sizeof(make_act_data_t), alloc) == NULL ||
+	    list_init(&make->targets, targets_cap, sizeof(make_rule_target_data_t), alloc) == NULL ||
+	    strvbuf_init(&make->strs, strs_cap, 8, alloc) == NULL) {
+		make_free(make);
 		return NULL;
 	}
 
@@ -411,7 +404,7 @@ int make_add_act(make_t *make, make_act_t act, make_act_t next)
 		return 1;
 	}
 
-	make_act_data_t *data = list_get(&make->acts, next);
+	const make_act_data_t *data = list_get(&make->acts, next);
 	if (data == NULL) {
 		log_error("cparse.make", "failed to add action: %d", next);
 		return 1;
@@ -420,10 +413,14 @@ int make_add_act(make_t *make, make_act_t act, make_act_t next)
 	if (data->type == MAKE_ACT_RULE && !data->val.rule.file) {
 		make_act_t phony;
 		if (make_rule_get_target(make, MRULE(MSTR(STRV(".PHONY"))), &phony)) {
-			make_phony(make, &phony);
-			make_add_act(make, act, phony);
+			if (make_phony(make, &phony) || list_app(&make->acts, act, phony)) {
+				return 1;
+			}
+			data = list_get(&make->acts, next);
 		}
-		rule_add_depend(make, phony, data->val.rule.target);
+		if (rule_add_depend(make, phony, data->val.rule.target)) {
+			return 1;
+		}
 	}
 
 	return list_app(&make->acts, act, next);

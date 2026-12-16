@@ -3,6 +3,7 @@
 #include "log.h"
 #include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(stx_init_free)
 {
@@ -26,6 +27,37 @@ TEST(stx_init_free)
 
 	EXPECT_NULL(stx.nodes.data);
 	EXPECT_NULL(stx.strs.data);
+
+	END;
+}
+
+TEST(stx_init_allocation_failure)
+{
+	START;
+
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+	stx_t stx = {0};
+
+	EXPECT_PTR(stx_init(&stx, 1, alloc), &stx);
+	size_t calls = pool.calls;
+	EXPECT(calls > 0);
+	stx_free(&stx);
+	EXPECT(test_alloc_clean(&pool));
+
+	for (size_t i = 1; i <= calls; i++) {
+		pool.fail_at = pool.calls + i;
+		EXPECT_NULL(stx_init(&stx, 1, alloc));
+		EXPECT_NULL(stx.nodes.data);
+		EXPECT_NULL(stx.strs.data);
+		EXPECT(test_alloc_clean(&pool));
+
+		pool.fail_at = 0;
+		EXPECT_PTR(stx_init(&stx, 1, alloc), &stx);
+		stx_free(&stx);
+		EXPECT(test_alloc_clean(&pool));
+	}
 
 	END;
 }
@@ -347,6 +379,31 @@ TEST(stx_rule_add_arr)
 
 	EXPECT_EQ(stx_rule_add_arr(&stx, rule, term), 0);
 
+	char buf[64] = {0};
+	stx_print(&stx, DST_BUF(buf));
+	EXPECT_STR(buf, "<rule> ::= UPPER <rule> | UPPER\n");
+
+	stx_free(&stx);
+
+	END;
+}
+
+TEST(stx_rule_add_arr_copy_growth)
+{
+	START;
+
+	stx_t stx = {0};
+	EXPECT_PTR(stx_init(&stx, 3, ALLOC_STD), &stx);
+
+	stx_node_t rule, term;
+	EXPECT_EQ(stx_rule(&stx, STRV("items"), &rule), 0);
+	EXPECT_EQ(stx_term_lit(&stx, STRV("item"), &term), 0);
+	EXPECT_EQ(stx_rule_add_arr(&stx, rule, term), 0);
+
+	char buf[64] = {0};
+	stx_print(&stx, DST_BUF(buf));
+	EXPECT_STR(buf, "<items> ::= 'item' <items> | 'item'\n");
+
 	stx_free(&stx);
 
 	END;
@@ -368,6 +425,32 @@ TEST(stx_rule_add_arr_copy_oom)
 	mem_oom(1);
 	EXPECT_EQ(stx_rule_add_arr(&stx, rule, term), 1);
 	mem_oom(0);
+
+	stx_free(&stx);
+
+	END;
+}
+
+TEST(stx_rule_add_arr_or_oom)
+{
+	START;
+
+	stx_t stx = {0};
+	stx_init(&stx, 5, ALLOC_STD);
+
+	stx_node_t rule, term, sep;
+	stx_rule(&stx, STRV("rule"), &rule);
+	stx_term_tok(&stx, TOK_UPPER, &term);
+	stx_term_lit(&stx, STRV(","), &sep);
+
+	mem_oom(1);
+	EXPECT_EQ(stx_rule_add_arr_sep(&stx, rule, term, sep), 1);
+	mem_oom(0);
+
+	EXPECT_EQ(stx_rule_add_arr_sep(&stx, rule, term, sep), 0);
+	char buf[64] = {0};
+	stx_print(&stx, DST_BUF(buf));
+	EXPECT_STR(buf, "<rule> ::= UPPER ',' <rule> | UPPER\n");
 
 	stx_free(&stx);
 
@@ -399,6 +482,10 @@ TEST(stx_rule_add_arr_sep)
 	log_set_quiet(0, 0);
 
 	EXPECT_EQ(stx_rule_add_arr_sep(&stx, rule, term, sep), 0);
+
+	char buf[64] = {0};
+	stx_print(&stx, DST_BUF(buf));
+	EXPECT_STR(buf, "<rule> ::= UPPER <rule> <rule> | UPPER\n");
 
 	stx_free(&stx);
 
@@ -630,6 +717,7 @@ STEST(stx)
 	SSTART;
 
 	RUN(stx_init_free);
+	RUN(stx_init_allocation_failure);
 	RUN(stx_rule);
 	RUN(stx_rule_oom);
 	RUN(stx_term_rule);
@@ -643,7 +731,9 @@ STEST(stx)
 	RUN(stx_add_term);
 	RUN(stx_rule_add_or);
 	RUN(stx_rule_add_arr);
+	RUN(stx_rule_add_arr_copy_growth);
 	RUN(stx_rule_add_arr_copy_oom);
+	RUN(stx_rule_add_arr_or_oom);
 	RUN(stx_rule_add_arr_sep);
 	RUN(stx_rule_add_arr_sep_copy_oom);
 	RUN(stx_print);

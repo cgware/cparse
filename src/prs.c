@@ -2,6 +2,7 @@
 
 #include "log.h"
 #include "mem.h"
+#include "tok_priv.h"
 
 typedef enum prs_node_type_e {
 	PRS_NODE_UNKNOWN,
@@ -342,14 +343,15 @@ static int prs_parse_term(prs_t *prs, stx_node_t rule, stx_node_t term_id, uint 
 	case STX_TERM_TOK: {
 		prs->diag.term_tok_calls++;
 		const tok_type_t tok_type = term->val.tok;
+		const uint mask		  = tok_type_mask(tok_type);
 
 		char buf[32] = {0};
 
-		size_t len = tok_type_print(1 << tok_type, DST_BUF(buf));
+		size_t len = tok_type_print(mask, DST_BUF(buf));
 
 		tok_t tok = lex_get_tok(prs->lex, *off);
 
-		if (tok.type & (1 << tok_type)) {
+		if (tok.type & mask) {
 			if (prs_node_tok(prs, (tok_t){.type = tok_type, .start = tok.start, .len = tok.len}, first)) {
 				err->node_failed = 1;
 				return 1;
@@ -546,7 +548,7 @@ int prs_parse(prs_t *prs, const lex_t *lex, const stx_t *stx, stx_node_t rule, p
 
 		if (term->type == STX_TERM_TOK) {
 			char buf[32] = {0};
-			size_t len   = tok_type_print(1 << term->val.tok, DST_BUF(buf));
+			size_t len   = tok_type_print(tok_type_mask(term->val.tok), DST_BUF(buf));
 			dst.off += dputf(dst, "error: expected %.*s\n", (int)len, buf);
 
 		} else {
@@ -583,7 +585,7 @@ static size_t print_nodes(void *data, dst_t dst, const void *priv)
 	}
 	case PRS_NODE_TOKEN: {
 		char type[32]	= {0};
-		size_t type_len = tok_type_print(1 << node->val.tok.type, DST_BUF(type));
+		size_t type_len = tok_type_print(tok_type_mask(node->val.tok.type), DST_BUF(type));
 		char val[32]	= {0};
 		size_t val_len	= strv_print(lex_get_tok_val(prs->lex, node->val.tok), DST_BUF(val));
 		dst.off += dputf(dst, "%.*s(%.*s)\n", (int)type_len, type, (int)val_len, val);

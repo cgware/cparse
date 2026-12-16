@@ -8,13 +8,15 @@ cfg_t *cfg_init(cfg_t *cfg, uint strs_cap, uint vars_cap, alloc_t alloc)
 		return NULL;
 	}
 
+	*cfg = (cfg_t){0};
 	if (strvbuf_init(&cfg->strs, strs_cap, strs_cap * 8, alloc) == NULL) {
-		log_error("cparse.cfg", "failed to initialize stings");
+		log_error("cparse.cfg", "failed to initialize strings");
 		return NULL;
 	}
 
 	if (list_init(&cfg->vars, vars_cap, sizeof(cfg_var_data_t), alloc) == NULL) {
 		log_error("cparse.cfg", "failed to initialize values");
+		cfg_free(cfg);
 		return NULL;
 	}
 

@@ -1,6 +1,7 @@
 #include "eprs.h"
 
 #include "log.h"
+#include "tok_priv.h"
 
 typedef enum eprs_node_type_e {
 	EPRS_NODE_UNKNOWN,
@@ -241,14 +242,15 @@ static int eprs_parse_term(eprs_t *eprs, estx_node_t rule, estx_node_t term_id, 
 	}
 	case ESTX_TERM_TOK: {
 		const tok_type_t tok_type = term->val.tok;
+		const uint mask		  = tok_type_mask(tok_type);
 
 		char buf[32] = {0};
 
-		size_t len = tok_type_print(1 << tok_type, DST_BUF(buf));
+		size_t len = tok_type_print(mask, DST_BUF(buf));
 
 		tok_t tok = lex_get_tok(eprs->lex, *off);
 
-		if (tok.type & (1 << tok_type)) {
+		if (tok.type & mask) {
 			eprs_node_t token;
 			eprs_node_tok(eprs, (tok_t){.type = tok_type, .start = tok.start, .len = tok.len}, &token);
 			eprs_add_node(eprs, node, token);
@@ -442,7 +444,7 @@ int eprs_parse(eprs_t *eprs, const lex_t *lex, const estx_t *estx, estx_node_t r
 
 		if (term->type == ESTX_TERM_TOK) {
 			char buf[32] = {0};
-			size_t len   = tok_type_print(1 << term->val.tok, DST_BUF(buf));
+			size_t len   = tok_type_print(tok_type_mask(term->val.tok), DST_BUF(buf));
 			dst.off += dputf(dst,
 					 "error: in rule '%.*s': expected %.*s, got '%.*s'\n",
 					 rule_name.len,
@@ -490,7 +492,7 @@ static size_t print_nodes(void *data, dst_t dst, const void *priv)
 	}
 	case EPRS_NODE_TOKEN: {
 		char type[32]	= {0};
-		size_t type_len = tok_type_print(1 << node->val.tok.type, DST_BUF(type));
+		size_t type_len = tok_type_print(tok_type_mask(node->val.tok.type), DST_BUF(type));
 		char val[32]	= {0};
 		size_t val_len	= strv_print(lex_get_tok_val(eprs->lex, node->val.tok), DST_BUF(val));
 		dst.off += dputf(dst, "%.*s(%.*s)\n", type_len, type, val_len, val);

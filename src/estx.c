@@ -1,6 +1,7 @@
 #include "estx.h"
 
 #include "log.h"
+#include "tok_priv.h"
 
 estx_t *estx_init(estx_t *estx, uint nodes_cap, alloc_t alloc)
 {
@@ -8,9 +9,11 @@ estx_t *estx_init(estx_t *estx, uint nodes_cap, alloc_t alloc)
 		return NULL;
 	}
 
+	*estx = (estx_t){0};
 	if (list_init(&estx->nodes, nodes_cap, sizeof(estx_node_data_t), alloc) == NULL ||
 	    strvbuf_init(&estx->strs, nodes_cap, 8, alloc) == NULL) {
 		log_error("cparse.estx", "failed to initialize nodes");
+		estx_free(estx);
 		return NULL;
 	}
 
@@ -317,7 +320,7 @@ static size_t estx_term_print(const estx_t *estx, const estx_node_data_t *term, 
 		break;
 	}
 	case ESTX_TERM_TOK: {
-		dst.off += tok_type_print(1 << term->val.tok, dst);
+		dst.off += tok_type_print(tok_type_mask(term->val.tok), dst);
 		dst.off += estx_term_occ_print(term->occ, dst);
 		break;
 	}
@@ -471,7 +474,7 @@ static size_t estx_node_print_tree(const estx_t *estx, estx_node_t rule, dst_t d
 		}
 		case ESTX_TERM_TOK: {
 			dst.off += print_header(estx, stack, state, top, dst);
-			dst.off += tok_type_print(1 << term->val.tok, dst);
+			dst.off += tok_type_print(tok_type_mask(term->val.tok), dst);
 			dst.off += estx_term_occ_print(term->occ, dst);
 			dst.off += dputs(dst, STRV("\n"));
 			if (list_get_next(&estx->nodes, stack[top - 1], &stack[top - 1]) == NULL) {

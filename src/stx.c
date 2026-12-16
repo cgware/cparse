@@ -1,6 +1,7 @@
 #include "stx.h"
 
 #include "log.h"
+#include "tok_priv.h"
 
 stx_t *stx_init(stx_t *stx, uint nodes_cap, alloc_t alloc)
 {
@@ -8,9 +9,11 @@ stx_t *stx_init(stx_t *stx, uint nodes_cap, alloc_t alloc)
 		return NULL;
 	}
 
+	*stx = (stx_t){0};
 	if (list_init(&stx->nodes, nodes_cap, sizeof(stx_node_data_t), alloc) == NULL ||
 	    strvbuf_init(&stx->strs, nodes_cap, 8, alloc) == NULL) {
 		log_error("cparse.stx", "failed to initialize nodes");
+		stx_free(stx);
 		return NULL;
 	}
 
@@ -257,57 +260,42 @@ int stx_rule_add_or(stx_t *stx, stx_node_t rule, size_t n, ...)
 	return stx_add_term(stx, rule, term);
 }
 
-int stx_rule_add_arr(stx_t *stx, stx_node_t rule, stx_node_t term)
+static int stx_rule_add_repeat(stx_t *stx, stx_node_t rule, stx_node_t term, const stx_node_t *sep)
 {
-	stx_node_data_t *data = stx_get_node(stx, term);
-	if (data == NULL) {
+	if (stx_get_node(stx, term) == NULL) {
 		return 1;
 	}
 
-	stx_node_t tmp;
-	if (stx_term_rule(stx, rule, &tmp)) {
+	stx_node_t ref;
+	if (stx_term_rule(stx, rule, &ref)) {
 		return 1;
 	}
 
-	stx_node_t l;
-	stx_node_data_t *copy = list_node(&stx->nodes, &l);
+	stx_node_t first;
+	stx_node_data_t *copy = list_node(&stx->nodes, &first);
 	if (copy == NULL) {
 		log_error("cparse.stx", "failed to copy term");
 		return 1;
 	}
+	// Either node allocation can move the term list.
+	*copy = *stx_get_node(stx, term);
 
-	*copy = *data;
+	stx_node_t choice;
+	if (stx_term_or(stx, first, term, &choice)) {
+		return 1;
+	}
 
-	list_app(&stx->nodes, l, tmp);
-	stx_term_or(stx, l, term, &tmp);
-	return stx_add_term(stx, rule, tmp);
+	return (sep && list_app(&stx->nodes, first, *sep)) || list_app(&stx->nodes, first, ref) || stx_add_term(stx, rule, choice);
+}
+
+int stx_rule_add_arr(stx_t *stx, stx_node_t rule, stx_node_t term)
+{
+	return stx_rule_add_repeat(stx, rule, term, NULL);
 }
 
 int stx_rule_add_arr_sep(stx_t *stx, stx_node_t rule, stx_node_t term, stx_node_t sep)
 {
-	stx_node_data_t *data = stx_get_node(stx, term);
-	if (data == NULL) {
-		return 1;
-	}
-
-	stx_node_t tmp;
-	if (stx_term_rule(stx, rule, &tmp)) {
-		return 1;
-	}
-
-	stx_node_t l;
-	stx_node_data_t *copy = list_node(&stx->nodes, &l);
-	if (copy == NULL) {
-		log_error("cparse.stx", "failed to copy term");
-		return 1;
-	}
-
-	*copy = *data;
-
-	list_app(&stx->nodes, l, sep);
-	list_app(&stx->nodes, l, tmp);
-	stx_term_or(stx, l, term, &tmp);
-	return stx_add_term(stx, rule, tmp);
+	return stx_rule_add_repeat(stx, rule, term, &sep);
 }
 
 static size_t stx_terms_print(const stx_t *stx, stx_node_t terms, dst_t dst)
@@ -330,7 +318,7 @@ static size_t stx_terms_print(const stx_t *stx, stx_node_t terms, dst_t dst)
 		}
 		case STX_TERM_TOK: {
 			dst.off += dputs(dst, STRV(" "));
-			dst.off += tok_type_print(1 << term->val.tok, dst);
+			dst.off += tok_type_print(tok_type_mask(term->val.tok), dst);
 			break;
 		}
 		case STX_TERM_LIT: {
@@ -462,7 +450,7 @@ static size_t stx_node_print_tree(const stx_t *stx, stx_node_t rule, dst_t dst)
 		}
 		case STX_TERM_TOK: {
 			dst.off += print_header(stx, stack, state, top, dst);
-			dst.off += tok_type_print(1 << term->val.tok, dst);
+			dst.off += tok_type_print(tok_type_mask(term->val.tok), dst);
 			dst.off += dputs(dst, STRV("\n"));
 			if (list_get_next(&stx->nodes, stack[top - 1], &stack[top - 1]) == NULL) {
 				top--;

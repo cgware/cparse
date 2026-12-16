@@ -3,6 +3,7 @@
 #include "log.h"
 #include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(cfg_init_free)
 {
@@ -21,6 +22,37 @@ TEST(cfg_init_free)
 
 	cfg_free(&cfg);
 	cfg_free(NULL);
+
+	END;
+}
+
+TEST(cfg_init_allocation_failure)
+{
+	START;
+
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+	cfg_t cfg = {0};
+
+	EXPECT_PTR(cfg_init(&cfg, 1, 1, alloc), &cfg);
+	size_t calls = pool.calls;
+	EXPECT(calls > 0);
+	cfg_free(&cfg);
+	EXPECT(test_alloc_clean(&pool));
+
+	for (size_t i = 1; i <= calls; i++) {
+		pool.fail_at = pool.calls + i;
+		EXPECT_NULL(cfg_init(&cfg, 1, 1, alloc));
+		EXPECT_NULL(cfg.strs.data);
+		EXPECT_NULL(cfg.vars.data);
+		EXPECT(test_alloc_clean(&pool));
+
+		pool.fail_at = 0;
+		EXPECT_PTR(cfg_init(&cfg, 1, 1, alloc), &cfg);
+		cfg_free(&cfg);
+		EXPECT(test_alloc_clean(&pool));
+	}
 
 	END;
 }
@@ -903,6 +935,7 @@ STEST(cfg)
 	SSTART;
 
 	RUN(cfg_init_free);
+	RUN(cfg_init_allocation_failure);
 	RUN(cfg_root);
 	RUN(cfg_lit);
 	RUN(cfg_str);

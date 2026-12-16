@@ -3,6 +3,7 @@
 #include "log.h"
 #include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(estx_init_free)
 {
@@ -26,6 +27,37 @@ TEST(estx_init_free)
 
 	EXPECT_NULL(estx.nodes.data);
 	EXPECT_NULL(estx.strs.data);
+
+	END;
+}
+
+TEST(estx_init_allocation_failure)
+{
+	START;
+
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+	estx_t estx = {0};
+
+	EXPECT_PTR(estx_init(&estx, 1, alloc), &estx);
+	size_t calls = pool.calls;
+	EXPECT(calls > 0);
+	estx_free(&estx);
+	EXPECT(test_alloc_clean(&pool));
+
+	for (size_t i = 1; i <= calls; i++) {
+		pool.fail_at = pool.calls + i;
+		EXPECT_NULL(estx_init(&estx, 1, alloc));
+		EXPECT_NULL(estx.nodes.data);
+		EXPECT_NULL(estx.strs.data);
+		EXPECT(test_alloc_clean(&pool));
+
+		pool.fail_at = 0;
+		EXPECT_PTR(estx_init(&estx, 1, alloc), &estx);
+		estx_free(&estx);
+		EXPECT(test_alloc_clean(&pool));
+	}
 
 	END;
 }
@@ -704,6 +736,7 @@ STEST(estx)
 	SSTART;
 
 	RUN(estx_init_free);
+	RUN(estx_init_allocation_failure);
 	RUN(estx_rule);
 	RUN(estx_rule_oom);
 	RUN(estx_term_rule);

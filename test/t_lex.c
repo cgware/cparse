@@ -3,6 +3,7 @@
 #include "log.h"
 #include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(lex_init_free)
 {
@@ -21,6 +22,38 @@ TEST(lex_init_free)
 
 	lex_free(NULL);
 	lex_free(&lex);
+
+	END;
+}
+
+TEST(lex_init_allocation_failure)
+{
+	START;
+
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+	lex_t lex = {0};
+
+	EXPECT_PTR(lex_init(&lex, 1, 1, alloc), &lex);
+	size_t calls = pool.calls;
+	EXPECT(calls > 0);
+	lex_free(&lex);
+	EXPECT(test_alloc_clean(&pool));
+
+	for (size_t i = 1; i <= calls; i++) {
+		pool.fail_at = pool.calls + i;
+		EXPECT_NULL(lex_init(&lex, 1, 1, alloc));
+		EXPECT_NULL(lex.words.buf.data);
+		EXPECT_NULL(lex.words.off.data);
+		EXPECT_NULL(lex.toks.data);
+		EXPECT(test_alloc_clean(&pool));
+
+		pool.fail_at = 0;
+		EXPECT_PTR(lex_init(&lex, 1, 1, alloc), &lex);
+		lex_free(&lex);
+		EXPECT(test_alloc_clean(&pool));
+	}
 
 	END;
 }
@@ -280,7 +313,7 @@ TEST(lex_tok_loc_print_loc)
 	strv_t src = STRV("line1\n"
 			  "line2");
 	lex_init(&lex, 0, 1, ALLOC_STD);
-	lex_tokenize(&lex, src, STRV(__FILE__), __LINE__ - 3);
+	lex_tokenize(&lex, src, STRV(__FILE__), 100);
 
 	tok_loc_t loc = lex_get_tok_loc(&lex, 7);
 
@@ -288,7 +321,7 @@ TEST(lex_tok_loc_print_loc)
 	EXPECT_EQ(lex_tok_loc_print_loc(NULL, loc, DST_BUF(buf)), 0);
 	lex_tok_loc_print_loc(&lex, loc, DST_BUF(buf));
 
-	EXPECT_STR(buf, __FILE__ ":281:1: ");
+	EXPECT_STR(buf, __FILE__ ":101:1: ");
 
 	lex_free(&lex);
 
@@ -347,6 +380,7 @@ STEST(lex)
 	SSTART;
 
 	RUN(lex_init_free);
+	RUN(lex_init_allocation_failure);
 	RUN(lex_reset);
 	RUN(lex_add_word);
 	RUN(lex_get_tok);

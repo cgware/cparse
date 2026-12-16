@@ -4,6 +4,7 @@
 #include "log.h"
 #include "mem.h"
 #include "test.h"
+#include "test_alloc.h"
 
 TEST(make_init_free)
 {
@@ -28,6 +29,39 @@ TEST(make_init_free)
 
 	EXPECT_NULL(make.arrs.data);
 	EXPECT_NULL(make.acts.data);
+
+	END;
+}
+
+TEST(make_init_allocation_failure)
+{
+	START;
+
+	test_alloc_slot_t slots[TEST_ALLOC_SLOTS(1024)];
+	test_alloc_t pool;
+	alloc_t alloc = test_alloc_init(&pool, slots, sizeof(slots) / sizeof(*slots))->alloc;
+	make_t make = {0};
+
+	EXPECT_PTR(make_init(&make, 1, 1, 1, 1, alloc), &make);
+	size_t calls = pool.calls;
+	EXPECT(calls > 0);
+	make_free(&make);
+	EXPECT(test_alloc_clean(&pool));
+
+	for (size_t i = 1; i <= calls; i++) {
+		pool.fail_at = pool.calls + i;
+		EXPECT_NULL(make_init(&make, 1, 1, 1, 1, alloc));
+		EXPECT_NULL(make.arrs.data);
+		EXPECT_NULL(make.acts.data);
+		EXPECT_NULL(make.targets.data);
+		EXPECT_NULL(make.strs.data);
+		EXPECT(test_alloc_clean(&pool));
+
+		pool.fail_at = 0;
+		EXPECT_PTR(make_init(&make, 1, 1, 1, 1, alloc), &make);
+		make_free(&make);
+		EXPECT(test_alloc_clean(&pool));
+	}
 
 	END;
 }
@@ -535,6 +569,43 @@ TEST(make_add_act)
 	make_rule(&make, MRULE(MSTR(STRV("rule"))), 0, &act);
 	EXPECT_EQ(make_add_act(&make, root, act), 0);
 
+	char buf[64] = {0};
+	make_print(&make, root, DST_BUF(buf));
+	EXPECT_STR(buf, "\n.PHONY: rule\n\nrule:\n\n");
+
+	EXPECT_EQ(make_rule(&make, MRULE(MSTR(STRV("other"))), 0, &act), 0);
+	EXPECT_EQ(make_add_act(&make, root, act), 0);
+	make_print(&make, root, DST_BUF(buf));
+	EXPECT_STR(buf, "\n.PHONY: rule other\n\nrule:\n\nother:\n\n");
+
+	make_free(&make);
+
+	END;
+}
+
+TEST(make_add_act_oom)
+{
+	START;
+
+	make_t make = {0};
+	make_init(&make, 1, 2, 0, 2, ALLOC_STD);
+
+	make_act_t root, act;
+	make_empty(&make, &root);
+	make_rule(&make, MRULE(MSTR(STRV("rule"))), 0, &act);
+
+	mem_oom(1);
+	EXPECT_EQ(make_add_act(&make, root, act), 1);
+	mem_oom(0);
+
+	make_act_t phony;
+	EXPECT_EQ(make_phony(&make, &phony), 0);
+	EXPECT_EQ(make_add_act(&make, root, phony), 0);
+	mem_oom(1);
+	EXPECT_EQ(make_add_act(&make, root, act), 1);
+	mem_oom(0);
+	EXPECT_EQ(make_add_act(&make, root, act), 0);
+
 	make_free(&make);
 
 	END;
@@ -977,6 +1048,7 @@ TEST(make_add)
 {
 	SSTART;
 	RUN(make_add_act);
+	RUN(make_add_act_oom);
 	RUN(make_var_add_val);
 	RUN(make_var_add_val_oom_val);
 	RUN(make_rule_add_depend);
@@ -3746,6 +3818,7 @@ STEST(make)
 	SSTART;
 
 	RUN(make_init_free);
+	RUN(make_init_allocation_failure);
 	RUN(make_create);
 	RUN(make_add);
 	RUN(make_rule_get_target);
